@@ -351,14 +351,19 @@ enum Compaction {
     static let keep = 20_000
     static let keepMessages = 6
 
+    private static func length(_ message: Message) -> Int {
+        message.content.count + (message.documents?.reduce(0) { $0 + $1.text.count } ?? 0)
+    }
+
     /// How many of `messages` to fold, or nil while they still fit.
     static func cut(_ messages: [Message]) -> Int? {
-        guard messages.reduce(0, { $0 + $1.content.count }) > threshold else { return nil }
+        guard messages.reduce(0, { $0 + length($1) }) > threshold else { return nil }
         var kept = 0, size = 0
         for m in messages.reversed() {
-            if kept >= keepMessages && size + m.content.count > keep { break }
+            let count = length(m)
+            if kept >= keepMessages && size + count > keep { break }
             kept += 1
-            size += m.content.count
+            size += count
         }
         return messages.count - kept > 0 ? messages.count - kept : nil
     }
@@ -396,8 +401,10 @@ enum Compaction {
     static func prompt(summary: String?, messages: [Message]) -> String {
         let transcript = messages.map { m in
             let images = m.images?.count ?? 0
+            let body = ([m.content] + (m.documents ?? []).map(\.prompt))
+                .filter { !$0.isEmpty }.joined(separator: "\n\n")
             return (m.role == .user ? "User" : "Assistant")
-                + (images > 0 ? " [sent \(images) image(s)]" : "") + ": " + m.content
+                + (images > 0 ? " [sent \(images) image(s)]" : "") + ": " + body
         }
         return "Earlier summary:\n\(summary ?? "(none)")\n\nNew messages:\n\n" + transcript.joined(separator: "\n\n")
     }
@@ -425,7 +432,8 @@ enum DailyNotes {
             }
             guard !inRoutine, message.notice == nil, message.isError != true,
                   !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    || message.images?.isEmpty == false else { continue }
+                    || message.images?.isEmpty == false
+                    || message.documents?.isEmpty == false else { continue }
             days[stamp(message.date, "yyyy-MM-dd"), default: []].append(message)
         }
         guard !days.isEmpty else { return }
@@ -444,8 +452,12 @@ enum DailyNotes {
                 if !text.hasSuffix("\n\n") { text += text.hasSuffix("\n") ? "\n" : "\n\n" }
                 let role = message.role == .user ? "User" : "Assistant"
                 let images = message.images?.count ?? 0
+                let documents = message.documents ?? []
                 text += marker + "\n## \(stamp(message.date, "HH:mm:ss")) · \(role)\n\n"
                 if images > 0 { text += "[\(images) image(s) attached]\n\n" }
+                if !documents.isEmpty {
+                    text += documents.map { "[Attached file: \($0.name)]" }.joined(separator: "\n") + "\n\n"
+                }
                 text += message.content + "\n"
             }
             if text != original { try Data(text.utf8).write(to: url, options: .atomic) }

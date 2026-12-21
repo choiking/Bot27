@@ -29,7 +29,13 @@ struct SidebarView: View {
     private var filtered: [Bot] {
         query.isEmpty ? store.sortedBots : store.sortedBots.filter {
             $0.name.localizedCaseInsensitiveContains(query)
-                || $0.messages.contains { $0.content.localizedCaseInsensitiveContains(query) }
+                || $0.messages.contains {
+                    $0.content.localizedCaseInsensitiveContains(query)
+                        || ($0.documents?.contains {
+                            $0.name.localizedCaseInsensitiveContains(query)
+                                || $0.text.localizedCaseInsensitiveContains(query)
+                        } ?? false)
+                }
         }
     }
 

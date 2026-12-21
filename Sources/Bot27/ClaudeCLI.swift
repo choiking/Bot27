@@ -58,7 +58,9 @@ struct ClaudeCLI {
             let markers = (m.images ?? []).map { name in
                 attached.firstIndex(of: name).map { "[Image \($0 + 1)]" } ?? "[earlier image, no longer attached]"
             }
-            return (markers + [m.content]).filter { !$0.isEmpty }.joined(separator: "\n")
+            let main = (markers + [m.content]).filter { !$0.isEmpty }.joined(separator: "\n")
+            let docs = (m.documents ?? []).map(\.prompt)
+            return ([main] + docs).filter { !$0.isEmpty }.joined(separator: "\n\n")
         }
         guard messages.count > 1 else { return (messages.last.map(body) ?? "", attached) }
         let transcript = messages.map { m in

@@ -43,7 +43,7 @@ struct ChatView: View {
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
                         .strokeBorder(Theme.unread, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
                         .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Theme.unread.opacity(0.06)))
-                        .overlay(Label("Drop images to attach", systemImage: "photo.on.rectangle.angled")
+                        .overlay(Label("Drop files to attach", systemImage: "paperclip")
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(Theme.unread))
                         .padding(12)
@@ -204,6 +204,11 @@ struct MessageRow: View {
                     if let images = message.images, !images.isEmpty {
                         HStack(spacing: 6) {
                             ForEach(images, id: \.self) { SentImage(name: $0) }
+                        }
+                    }
+                    if let documents = message.documents, !documents.isEmpty {
+                        VStack(alignment: .trailing, spacing: 6) {
+                            ForEach(documents) { SentDocument(document: $0) }
                         }
                     }
                     if !message.content.isEmpty {
@@ -735,20 +740,33 @@ struct Composer: View {
     @FocusState private var focused: Bool
 
     private var hasText: Bool { !store.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    private var canSend: Bool { hasText || !store.pendingImages.isEmpty }
+    private var canSend: Bool { hasText || !store.pendingImages.isEmpty || !store.pendingDocuments.isEmpty }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if !store.pendingImages.isEmpty {
+            if !store.pendingImages.isEmpty || !store.pendingDocuments.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(store.pendingImages, id: \.self) { name in
                             PendingThumbnail(name: name) { store.removePending(name) }
                         }
+                        ForEach(store.pendingDocuments) { document in
+                            PendingDocumentCard(document: document) {
+                                store.removePendingDocument(document.id)
+                            }
+                        }
                     }
-                    .padding(.top, 4)
-                    .padding(.horizontal, 2)
+                    .padding(.top, 6)
+                    .padding(.horizontal, 4)
                 }
+            }
+            if store.pendingAttachmentCount > 0 {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("Reading \(store.pendingAttachmentCount) file(s)…")
+                        .font(.system(size: 12)).foregroundStyle(Theme.secondary)
+                }
+                .padding(.horizontal, 8)
             }
             HStack(alignment: .bottom, spacing: 8) {
                 Button(action: attach) {
@@ -759,7 +777,7 @@ struct Composer: View {
                         .background(Circle().fill(Theme.chip))
                 }
                 .buttonStyle(.plain)
-                .help("Attach images or a text file")
+                .help("Attach images, PDF, Word (.doc/.docx), Excel (.xlsx), PowerPoint (.pptx), or text files")
 
                 TextField("Type your answer, or talk about something else", text: $store.draft, axis: .vertical)
                     .textFieldStyle(.plain)
@@ -800,6 +818,7 @@ struct Composer: View {
                         .background(Circle().fill(Theme.userBubble))
                 }
                 .buttonStyle(.plain)
+                .disabled(!store.isStreaming && store.pendingAttachmentCount > 0)
                 .help(store.isStreaming ? "Stop" : canSend ? "Send" : "Dictate")
             }
         }
@@ -812,6 +831,14 @@ struct Composer: View {
         .shadow(color: .black.opacity(0.04), radius: 6, y: 2)
         .onAppear { focused = true }
         .onChange(of: store.selectedID) { focused = true }
+        .alert("Couldn't attach file", isPresented: Binding(
+            get: { !store.attachmentErrors.isEmpty },
+            set: { if !$0 { store.attachmentErrors = [] } }
+        )) {
+            Button("OK") { store.attachmentErrors = [] }
+        } message: {
+            Text(store.attachmentErrors.joined(separator: "\n\n"))
+        }
     }
 
     private func dictate() {
@@ -823,18 +850,11 @@ struct Composer: View {
 
     private func attach() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.image, .plainText, .sourceCode, .json, .commaSeparatedText, .xml, .yaml]
+        panel.allowedContentTypes = DocumentReader.allowedContentTypes
         panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
         guard panel.runModal() == .OK else { return }
-        for url in panel.urls {
-            if ImageStore.isImage(url) {
-                store.attach(fileURL: url)
-            } else if let text = try? String(contentsOf: url, encoding: .utf8) {
-                let snippet = String(text.prefix(60_000))
-                let prefix = store.draft.isEmpty ? "" : store.draft + "\n\n"
-                store.draft = prefix + "```\(url.lastPathComponent)\n\(snippet)\n```\n"
-            }
-        }
+        store.attach(fileURLs: panel.urls)
         focused = true
     }
 }
@@ -909,6 +929,179 @@ struct SentImage: View {
             .buttonStyle(.plain)
             .help("Open in Preview")
         }
+    }
+}
+
+/// Miniature folded-page file icon with a color-coded format badge (PDF, DOCX, XLSX, PPTX, TXT…).
+struct DocumentBadge: View {
+    let document: DocumentAttachment
+
+    private var accent: Color {
+        switch document.fileExtension {
+        case "pdf": return Color(red: 0.85, green: 0.24, blue: 0.22)
+        case "doc", "docx": return Color(red: 0.17, green: 0.44, blue: 0.84)
+        case "xlsx", "csv": return Color(red: 0.14, green: 0.56, blue: 0.34)
+        case "pptx": return Color(red: 0.85, green: 0.37, blue: 0.18)
+        default: return Color(white: 0.42)
+        }
+    }
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            DocumentPageShape(fold: 9)
+                .fill(.white)
+                .overlay(DocumentPageShape(fold: 9).stroke(accent.opacity(0.45), lineWidth: 1))
+                .overlay(alignment: .topTrailing) {
+                    DocumentFoldCorner()
+                        .fill(accent.opacity(0.28))
+                        .frame(width: 9, height: 9)
+                }
+            Text(document.badgeText)
+                .font(.system(size: document.badgeText.count > 3 ? 7.5 : 8.5, weight: .bold, design: .rounded))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 2.5)
+                .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(accent))
+                .padding(.horizontal, 3)
+                .padding(.bottom, 4)
+        }
+        .frame(width: 34, height: 40)
+    }
+}
+
+private struct DocumentPageShape: Shape {
+    let fold: CGFloat
+    func path(in rect: CGRect) -> Path {
+        let r: CGFloat = 5
+        var p = Path()
+        p.move(to: CGPoint(x: rect.minX + r, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX - fold, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + fold))
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - r))
+        p.addQuadCurve(to: CGPoint(x: rect.maxX - r, y: rect.maxY), control: CGPoint(x: rect.maxX, y: rect.maxY))
+        p.addLine(to: CGPoint(x: rect.minX + r, y: rect.maxY))
+        p.addQuadCurve(to: CGPoint(x: rect.minX, y: rect.maxY - r), control: CGPoint(x: rect.minX, y: rect.maxY))
+        p.addLine(to: CGPoint(x: rect.minX, y: rect.minY + r))
+        p.addQuadCurve(to: CGPoint(x: rect.minX + r, y: rect.minY), control: CGPoint(x: rect.minX, y: rect.minY))
+        p.closeSubpath()
+        return p
+    }
+}
+
+private struct DocumentFoldCorner: Shape {
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: rect.minX, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+        p.closeSubpath()
+        return p
+    }
+}
+
+private struct DocumentCardRow: View {
+    let document: DocumentAttachment
+    var titleSize: CGFloat = 13
+    var subtitleSize: CGFloat = 11.5
+    var showOpenArrow = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            DocumentBadge(document: document)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(document.name)
+                    .font(.system(size: titleSize, weight: .medium))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(document.subtitle)
+                    .font(.system(size: subtitleSize))
+                    .foregroundStyle(Theme.secondary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if showOpenArrow {
+                Image(systemName: "arrow.up.forward")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.secondary)
+            }
+        }
+    }
+}
+
+private struct OpenableCard<Content: View>: View {
+    let url: URL?
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        if let url {
+            Button { NSWorkspace.shared.open(url) } label: { content() }
+                .buttonStyle(.plain)
+        } else {
+            content()
+        }
+    }
+}
+
+struct PendingDocumentCard: View {
+    let document: DocumentAttachment
+    let remove: () -> Void
+    @State private var hover = false
+
+    private var fileURL: URL? { document.storedName.flatMap(DocumentStore.url) }
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            OpenableCard(url: fileURL) {
+                DocumentCardRow(document: document, titleSize: 12.5, subtitleSize: 11)
+                    .padding(.horizontal, 10)
+                    .frame(minWidth: 185, maxWidth: 250)
+                    .frame(height: 60)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.bg))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.black.opacity(0.11), lineWidth: 1))
+            }
+
+            Button(action: remove) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 18, height: 18)
+                    .background(Circle().fill(Theme.userBubble))
+            }
+            .buttonStyle(.plain)
+            .offset(x: 5, y: -5)
+            .opacity(hover ? 1 : 0.85)
+            .help("Remove \(document.name)")
+            .accessibilityLabel("Remove \(document.name)")
+        }
+        .onHover { hover = $0 }
+        .help("\(document.name) — bot reads extracted text; images and formatting are not included")
+    }
+}
+
+/// A document card in a sent message; click to open the original file when available.
+struct SentDocument: View {
+    let document: DocumentAttachment
+    @State private var hover = false
+
+    private var fileURL: URL? { document.storedName.flatMap(DocumentStore.url) }
+
+    var body: some View {
+        OpenableCard(url: fileURL) {
+            DocumentCardRow(document: document, showOpenArrow: hover && fileURL != nil)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .frame(minWidth: 210, maxWidth: 290, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(hover && fileURL != nil ? Color(white: 0.985) : Theme.card))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.black.opacity(0.11), lineWidth: 1))
+                .shadow(color: .black.opacity(0.05), radius: 5, y: 2)
+        }
+        .onHover { hover = $0 }
+        .help(fileURL != nil
+            ? "Open \(document.name) · Bot reads extracted text only"
+            : "\(document.name) · Bot reads extracted text only")
     }
 }
 

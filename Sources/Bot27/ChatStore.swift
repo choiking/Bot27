@@ -9,6 +9,7 @@ struct Message: Identifiable, Codable, Equatable {
     var isError: Bool? = nil
     var date = Date()
     var images: [String]? = nil
+    var documents: [DocumentAttachment]? = nil
     /// Set when a task or routine sent this message; shown as a small label instead of a bubble.
     var job: String? = nil
     var jobIsRoutine: Bool? = nil
@@ -96,12 +97,13 @@ struct Bot: Identifiable, Codable, Equatable {
 
     var preview: String {
         guard let last = messages.last(where: {
-            !$0.content.isEmpty || $0.images?.isEmpty == false || $0.jobNotes?.isEmpty == false
-                || $0.memoryNotes?.isEmpty == false
+            !$0.content.isEmpty || $0.images?.isEmpty == false || $0.documents?.isEmpty == false
+                || $0.jobNotes?.isEmpty == false || $0.memoryNotes?.isEmpty == false
         }) else { return "No messages yet" }
         if last.content.isEmpty, let note = last.jobNotes?.first { return note.title }
         if last.content.isEmpty, let note = last.memoryNotes?.first { return note.text }
         if last.isError == true { return "Couldn't get a reply" }
+        if last.content.isEmpty, let doc = last.documents?.first { return doc.name }
         if last.content.isEmpty { return "Photo" }
         let line = last.content.split(separator: "\n").first { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? ""
         return line.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "#", with: "")
@@ -128,9 +130,15 @@ final class ChatStore: ObservableObject {
     @Published var bots: [Bot] = [] {
         didSet { Notifier.shared.badge(bots.filter(\.unread).count) }
     }
-    @Published var selectedID: UUID?
+    @Published var selectedID: UUID? {
+        didSet { if oldValue != selectedID { resetAttachments() } }
+    }
     @Published var draft = ""
     @Published var pendingImages: [String] = []
+    @Published var pendingDocuments: [DocumentAttachment] = []
+    @Published private(set) var pendingAttachmentCount = 0
+    @Published var attachmentErrors: [String] = []
+    private var attachmentSession = UUID()
     @Published var editor: EditorRequest?
     @Published private(set) var streaming: Set<UUID> = []
     /// What a streaming bot is doing right now, e.g. "Gmail · search threads".
@@ -662,7 +670,7 @@ final class ChatStore: ObservableObject {
 
     func clear(_ id: UUID) {
         stop(id)
-        deleteImages(of: id)
+        deleteAttachments(of: id)
         mutate(id) {
             $0.messages = []
             $0.summary = nil
@@ -673,26 +681,69 @@ final class ChatStore: ObservableObject {
 
     func delete(_ id: UUID) {
         stop(id)
-        deleteImages(of: id)
+        deleteAttachments(of: id)
         MemoryStore.delete(id)
         bots.removeAll { $0.id == id }
         if selectedID == id { selectedID = sortedBots.first?.id }
         save()
     }
 
-    private func deleteImages(of id: UUID) {
+    private func deleteAttachments(of id: UUID) {
         guard let bot = bots.first(where: { $0.id == id }) else { return }
         ImageStore.delete(bot.messages.flatMap { $0.images ?? [] })
+        DocumentStore.delete(bot.messages.flatMap { $0.documents ?? [] })
     }
 
     // MARK: - Attachments
 
     func attach(_ providers: [NSItemProvider]) {
-        ImageStore.load(providers) { [weak self] name in self?.pendingImages.append(name) }
+        importAttachments(providers.map { provider in { try await AttachmentLoader.load(provider) } })
     }
 
     func attach(fileURL: URL) {
-        if let name = ImageStore.save(fileURL: fileURL) { pendingImages.append(name) }
+        attach(fileURLs: [fileURL])
+    }
+
+    func attach(fileURLs: [URL]) {
+        importAttachments(fileURLs.map { url in { try await AttachmentLoader.load(url) } })
+    }
+
+    private func importAttachments(_ loaders: [() async throws -> AttachmentLoader.Result]) {
+        let session = attachmentSession
+        pendingAttachmentCount += loaders.count
+        Task {
+            for loader in loaders {
+                guard session == attachmentSession else { return }
+                do {
+                    let result = try await loader()
+                    guard session == attachmentSession else {
+                        switch result {
+                        case .image(let name): ImageStore.delete([name])
+                        case .document(let document): DocumentStore.delete([document])
+                        }
+                        return
+                    }
+                    switch result {
+                    case .image(let name): pendingImages.append(name)
+                    case .document(let document): pendingDocuments.append(document)
+                    }
+                } catch {
+                    guard session == attachmentSession else { return }
+                    attachmentErrors.append(error.localizedDescription)
+                }
+                pendingAttachmentCount -= 1
+            }
+        }
+    }
+
+    private func resetAttachments() {
+        attachmentSession = UUID()
+        ImageStore.delete(pendingImages)
+        DocumentStore.delete(pendingDocuments)
+        pendingImages = []
+        pendingDocuments = []
+        pendingAttachmentCount = 0
+        attachmentErrors = []
     }
 
     func removePending(_ name: String) {
@@ -700,19 +751,30 @@ final class ChatStore: ObservableObject {
         ImageStore.delete([name])
     }
 
+    func removePendingDocument(_ id: UUID) {
+        let removed = pendingDocuments.filter { $0.id == id }
+        pendingDocuments.removeAll { $0.id == id }
+        DocumentStore.delete(removed)
+    }
+
     // MARK: - Messages
 
     func send(_ option: String? = nil) {
         guard let id = selectedID, !streaming.contains(id) else { return }
-        let text = (option ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard option != nil || pendingAttachmentCount == 0 else { return }
+        let typed = (option ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
+        let documents = option == nil ? pendingDocuments : []
         let images = option == nil ? pendingImages : []
-        guard !text.isEmpty || !images.isEmpty else { return }
+        guard !typed.isEmpty || !images.isEmpty || !documents.isEmpty else { return }
         if option == nil {
             draft = ""
             pendingImages = []
+            pendingDocuments = []
         }
         mutate(id) {
-            $0.messages.append(Message(role: .user, content: text, images: images.isEmpty ? nil : images))
+            $0.messages.append(Message(role: .user, content: typed,
+                                       images: images.isEmpty ? nil : images,
+                                       documents: documents.isEmpty ? nil : documents))
         }
         respond(in: id)
     }
@@ -927,7 +989,15 @@ final class ChatStore: ObservableObject {
 
     private func load() {
         guard let data = try? Data(contentsOf: fileURL),
-              let saved = try? JSONDecoder().decode([Bot].self, from: data) else { return }
+              var saved = try? JSONDecoder().decode([Bot].self, from: data) else { return }
+        for b in saved.indices {
+            for m in saved[b].messages.indices where saved[b].messages[m].role == .user {
+                let parsed = DocumentAttachment.extractLegacy(from: saved[b].messages[m].content)
+                guard !parsed.documents.isEmpty else { continue }
+                saved[b].messages[m].content = parsed.content
+                saved[b].messages[m].documents = (saved[b].messages[m].documents ?? []) + parsed.documents
+            }
+        }
         bots = saved
     }
 
@@ -967,6 +1037,7 @@ final class ChatStore: ObservableObject {
             hasher.combine(message.id)
             hasher.combine(message.content.utf8.count)
             hasher.combine(message.images?.count)
+            hasher.combine(message.documents?.count)
             hasher.combine(message.notice)
             hasher.combine(message.job)
             hasher.combine(message.isError)

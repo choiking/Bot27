@@ -65,23 +65,4 @@ enum ImageStore {
         }
     }
 
-    /// Loads images from a drag-and-drop (Finder files, or image data from other apps).
-    static func load(_ providers: [NSItemProvider], into handler: @escaping @MainActor (String) -> Void) {
-        for provider in providers {
-            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier) { item, _ in
-                    // Finder hands over file-reference URLs as data; resolve them to a path.
-                    let raw = (item as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) } ?? (item as? URL)
-                    let url = (raw as NSURL?)?.filePathURL ?? raw
-                    guard let url, let name = save(fileURL: url) else { return }
-                    Task { @MainActor in handler(name) }
-                }
-            } else if provider.canLoadObject(ofClass: NSImage.self) {
-                _ = provider.loadObject(ofClass: NSImage.self) { object, _ in
-                    guard let image = object as? NSImage, let name = save(image) else { return }
-                    Task { @MainActor in handler(name) }
-                }
-            }
-        }
-    }
 }

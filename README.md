@@ -27,6 +27,7 @@
 - **Tasks and routines:** one-off or scheduled, with intervals, time windows and time zones.
 - **Connections** (Claude and GPT): Gmail, Google Calendar and more. Read-only, except email drafts.
 - **Computer and browser use** (Claude and GPT): off by default, enabled per bot.
+- **File attachments:** choose or drag in images, PDF, Word (`.doc`/`.docx`), Excel (`.xlsx`), PowerPoint (`.pptx`), and UTF-8 text files. Documents contribute extracted text (up to 60,000 characters per file, 100 MB file limit); layout and embedded images are not included. Scanned PDFs need searchable text; convert older `.xls`/`.ppt` files first.
 
 ## Requirements
 

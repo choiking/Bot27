@@ -9,6 +9,11 @@ ROOT = Path(__file__).resolve().parents[1]
 HARNESS = r'''
 import Foundation
 
+struct DocumentAttachment {
+    var name: String
+    var text: String
+    var prompt: String { "Attached file: \(name)\n\(text)" }
+}
 struct Message {
     enum Role { case user, assistant }
     var id = UUID()
@@ -17,6 +22,7 @@ struct Message {
     var isError: Bool? = nil
     var date: Date
     var images: [String]? = nil
+    var documents: [DocumentAttachment]? = nil
     var job: String? = nil
     var notice: String? = nil
 }
@@ -48,6 +54,7 @@ struct ModelChoice {
             Message(role: .user, content: "Routine search results", date: next, notice: RecallSpec.notice),
             Message(role: .assistant, content: "Still a routine", date: next),
             Message(role: .user, content: "", date: next, images: ["test.png"]),
+            Message(role: .user, content: "", date: next, documents: [DocumentAttachment(name: "report.pdf", text: "Q4 revenue")]),
             Message(role: .assistant, content: "Provider failure", isError: true, date: next),
             Message(role: .user, content: "Search output", date: next, notice: RecallSpec.notice),
             Message(role: .assistant, content: "", date: next),
@@ -59,7 +66,7 @@ struct ModelChoice {
         let new = try String(contentsOf: newFile, encoding: .utf8)
         precondition(old.hasPrefix(manual) && old.contains(user.id.uuidString))
         precondition(!old.contains(assistant.id.uuidString) && new.contains(assistant.id.uuidString))
-        precondition(new.contains("[1 image(s) attached]") && new.contains("After recall"))
+        precondition(new.contains("[1 image(s) attached]") && new.contains("[Attached file: report.pdf]") && new.contains("After recall"))
         for excluded in ["Routine prompt", "Private email content", "Still a routine", "Provider failure", "Search output"] {
             precondition(!new.contains(excluded), excluded)
         }
