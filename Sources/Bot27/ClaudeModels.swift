@@ -5,6 +5,8 @@ struct ClaudeModel: Codable, Equatable, Identifiable {
     var value: String
     var displayName: String
     var description: String?
+    /// Missing when the model has no effort setting.
+    var supportedEffortLevels: [String]?
     var id: String { value }
 }
 
@@ -14,6 +16,19 @@ enum ClaudeModels {
         guard let data = UserDefaults.standard.data(forKey: cacheKey),
               let models = try? JSONDecoder().decode([ClaudeModel].self, from: data) else { return [] }
         return models
+    }
+
+    static func arguments(model: String, effort: String?, models: [ClaudeModel] = cached) -> [String] {
+        var args = model.isEmpty ? [] : ["--model", model]
+        // Leave effort unset for Claude's current default. Preserve offline saved choices,
+        // but never send an effort the known selected model doesn't support.
+        if let effort, !effort.isEmpty {
+            let metadata = models.first { $0.value == model }
+            if metadata == nil || metadata?.supportedEffortLevels?.contains(effort) == true {
+                args += ["--effort", effort]
+            }
+        }
+        return args
     }
 
     enum DiscoveryError: LocalizedError {

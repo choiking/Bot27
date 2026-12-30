@@ -859,6 +859,7 @@ struct Composer: View {
     }
 }
 
+/// One submenu per provider, so the long model lists stay folded away.
 struct ModelMenuItems: View {
     let selected: ModelChoice
     let pick: (ModelChoice) -> Void
@@ -866,14 +867,17 @@ struct ModelMenuItems: View {
 
     var body: some View {
         ForEach(AppConfig.Provider.allCases, id: \.self) { provider in
-            Section(provider.label) {
+            Menu {
                 ForEach(modelCatalog.models(for: provider), id: \.id) { model in
                     let choice = ModelChoice(provider: provider, id: model.id)
                     Button { pick(choice) } label: {
                         if choice == selected { Label(model.name, systemImage: "checkmark") } else { Text(model.name) }
                     }
                 }
+            } label: {
+                if provider == selected.provider { Label(provider.label, systemImage: "checkmark") } else { Text(provider.label) }
             }
+            .disabled(modelCatalog.models(for: provider).isEmpty)
         }
     }
 }

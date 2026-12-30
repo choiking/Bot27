@@ -6,7 +6,8 @@ struct CodexModel: Codable, Equatable, Identifiable {
         var reasoningEffort: String
         var description: String
         var id: String { reasoningEffort }
-        var label: String { reasoningEffort == "xhigh" ? "Extra High" : reasoningEffort.capitalized }
+        var label: String { Self.label(reasoningEffort) }
+        static func label(_ effort: String) -> String { effort == "xhigh" ? "Extra High" : effort.capitalized }
     }
 
     var id: String

@@ -43,6 +43,7 @@ struct AppConfig {
 
     var provider: Provider
     var claudeModel: String
+    var claudeReasoningEffort: String? = nil
     var claudePath: String
     var gptModel: String
     var gptReasoningEffort: String? = nil
@@ -54,6 +55,7 @@ struct AppConfig {
         return AppConfig(
             provider: Provider(rawValue: d.string(forKey: "provider") ?? "") ?? .claude,
             claudeModel: resolvedModel(d.string(forKey: "claudeModel"), for: .claude),
+            claudeReasoningEffort: d.string(forKey: "claudeReasoningEffort"),
             claudePath: d.string(forKey: "claudePath") ?? "",
             gptModel: resolvedModel(d.string(forKey: "gptModel"), for: .gpt),
             gptReasoningEffort: d.string(forKey: "gptReasoningEffort"),

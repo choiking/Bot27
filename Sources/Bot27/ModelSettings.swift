@@ -52,31 +52,43 @@ struct ModelCatalogStatus: View {
     }
 }
 
-struct GPTReasoningPicker: View {
+/// Effort levels the selected model supports; hidden for models without an effort setting.
+struct ReasoningPicker: View {
     let title: String
+    let provider: AppConfig.Provider
     let model: String
     @Binding var selection: String
     @ObservedObject private var catalog = ModelCatalog.shared
 
-    private var metadata: CodexModel? { CodexModels.selected(model, in: catalog.gptModels) }
+    private var levels: [String]? { catalog.efforts(for: provider, model: model) }
+    private var defaultLabel: String {
+        guard provider == .gpt, let metadata = CodexModels.selected(model, in: catalog.gptModels) else { return "Model default" }
+        return "Default (\(metadata.defaultReasoningEffort.capitalized))"
+    }
     private var effectiveSelection: Binding<String> {
         Binding(get: {
-            guard let metadata, !metadata.supportedReasoningEfforts.contains(where: { $0.id == selection }) else {
-                return selection
-            }
+            guard let levels, !levels.contains(selection) else { return selection }
             return ""
         }, set: { selection = $0 })
     }
 
     var body: some View {
-        Picker(title, selection: effectiveSelection) {
-            Text(metadata.map { "Default (\($0.defaultReasoningEffort.capitalized))" } ?? "Model default").tag("")
-            ForEach(metadata?.supportedReasoningEfforts ?? []) { effort in
-                Text(effort.label).tag(effort.id).help(effort.description)
-            }
-            if metadata == nil && !selection.isEmpty {
-                Text("Saved: \(selection.capitalized)").tag(selection)
+        if levels?.isEmpty != true {
+            Picker(title, selection: effectiveSelection) {
+                Text(defaultLabel).tag("")
+                ForEach(levels ?? [], id: \.self) { level in
+                    Text(CodexModel.Effort.label(level)).tag(level).help(help(for: level))
+                }
+                if levels == nil && !selection.isEmpty {
+                    Text("Saved: \(selection.capitalized)").tag(selection)
+                }
             }
         }
+    }
+
+    private func help(for level: String) -> String {
+        guard provider == .gpt else { return "" }
+        return CodexModels.selected(model, in: catalog.gptModels)?
+            .supportedReasoningEfforts.first { $0.id == level }?.description ?? ""
     }
 }

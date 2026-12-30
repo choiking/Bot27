@@ -175,11 +175,11 @@ struct BotEditor: View {
                 .fixedSize()
             }
 
-            if request.bot.modelChoice.provider == .gpt {
+            if modelCatalog.efforts(for: request.bot.modelChoice.provider, model: request.bot.modelChoice.id)?.isEmpty != true {
                 VStack(alignment: .leading, spacing: 6) {
                     FieldLabel("Reasoning effort")
-                    GPTReasoningPicker(title: "Reasoning effort", model: request.bot.modelChoice.id,
-                                       selection: $request.bot.reasoningEffort)
+                    ReasoningPicker(title: "Reasoning effort", provider: request.bot.modelChoice.provider,
+                                    model: request.bot.modelChoice.id, selection: $request.bot.reasoningEffort)
                     .labelsHidden()
                     .fixedSize()
                     Text("Higher effort gives the model more time to think and may use more of your usage allowance.")

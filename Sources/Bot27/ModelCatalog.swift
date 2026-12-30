@@ -28,6 +28,14 @@ import Combine
         }
     }
 
+    /// Effort levels a model supports: empty if it has none, nil if the model isn't in the catalog.
+    func efforts(for provider: AppConfig.Provider, model: String) -> [String]? {
+        switch provider {
+        case .claude: return claudeModels.first { $0.value == model }.map { $0.supportedEffortLevels ?? [] }
+        case .gpt: return CodexModels.selected(model, in: gptModels)?.supportedReasoningEfforts.map(\.id)
+        }
+    }
+
     /// Identifies the CLI file in use, following symlinks, so an update in place is noticed.
     static func install(of provider: AppConfig.Provider, custom: String) -> String {
         guard let path = provider == .gpt ? CodexCLI.locate(custom: custom) : ClaudeCLI.locate(custom: custom) else { return custom }

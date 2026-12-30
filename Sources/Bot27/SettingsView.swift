@@ -3,6 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     @AppStorage("provider") private var provider = AppConfig.Provider.claude.rawValue
     @AppStorage("claudeModel") private var claudeModel = AppConfig.defaultClaudeModel
+    @AppStorage("claudeReasoningEffort") private var claudeReasoningEffort = ""
     @AppStorage("claudePath") private var claudePath = ""
     @AppStorage("gptModel") private var gptModel = AppConfig.defaultGPTModel
     @AppStorage("gptReasoningEffort") private var gptReasoningEffort = ""
@@ -24,6 +25,8 @@ struct SettingsView: View {
             if provider == AppConfig.Provider.claude.rawValue {
                 Section {
                     CatalogModelPicker(provider: .claude, selection: $claudeModel)
+                    ReasoningPicker(title: "Default reasoning effort", provider: .claude, model: claudeModel,
+                                    selection: $claudeReasoningEffort)
                     TextField("CLI path", text: $claudePath, prompt: Text(ClaudeCLI.locate(custom: "") ?? "Not found"))
                     if let found = ClaudeCLI.locate(custom: claudePath) {
                         Label(found, systemImage: "checkmark.circle.fill")
@@ -43,7 +46,8 @@ struct SettingsView: View {
             } else if provider == AppConfig.Provider.gpt.rawValue {
                 Section {
                     CatalogModelPicker(provider: .gpt, selection: $gptModel)
-                    GPTReasoningPicker(title: "Default reasoning effort", model: gptModel, selection: $gptReasoningEffort)
+                    ReasoningPicker(title: "Default reasoning effort", provider: .gpt, model: gptModel,
+                                    selection: $gptReasoningEffort)
                     TextField("CLI path", text: $codexPath, prompt: Text(CodexCLI.locate(custom: "") ?? "Not found"))
                     if let found = CodexCLI.locate(custom: codexPath) {
                         Label(found, systemImage: "checkmark.circle.fill")

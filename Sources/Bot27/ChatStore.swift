@@ -43,8 +43,9 @@ struct Bot: Identifiable, Codable, Equatable {
     var unread = false
     var provider: String? = nil
     var model: String? = nil
-    /// Empty or missing means use the model’s advertised default effort.
+    /// Empty or missing means use the model’s advertised default effort. Kept per provider.
     var gptReasoningEffort: String? = nil
+    var claudeReasoningEffort: String? = nil
     var pinned: Bool? = nil
     /// IDs of the provider-specific service connections this bot may use.
     var connections: [String]? = nil
@@ -79,9 +80,13 @@ struct Bot: Identifiable, Codable, Equatable {
 
     var isPinned: Bool { pinned == true }
 
+    /// The effort for the selected provider.
     var reasoningEffort: String {
-        get { gptReasoningEffort ?? "" }
-        set { gptReasoningEffort = newValue.isEmpty ? nil : newValue }
+        get { (modelChoice.provider == .claude ? claudeReasoningEffort : gptReasoningEffort) ?? "" }
+        set {
+            let effort = newValue.isEmpty ? nil : newValue
+            if modelChoice.provider == .claude { claudeReasoningEffort = effort } else { gptReasoningEffort = effort }
+        }
     }
 
     var modelChoice: ModelChoice {
@@ -292,6 +297,7 @@ final class ChatStore: ObservableObject {
         var bot = Bot(name: "", instructions: "", shape: Int.random(in: 0..<Theme.avatarShapes), color: color)
         bot.modelChoice = .defaultChoice
         bot.gptReasoningEffort = AppConfig.current.gptReasoningEffort
+        bot.claudeReasoningEffort = AppConfig.current.claudeReasoningEffort
         editor = EditorRequest(bot: bot, isNew: true)
     }
 
@@ -312,7 +318,8 @@ final class ChatStore: ObservableObject {
                 $0.shape = request.bot.shape
                 $0.color = request.bot.color
                 $0.modelChoice = request.bot.modelChoice
-                $0.reasoningEffort = request.bot.reasoningEffort
+                $0.gptReasoningEffort = request.bot.gptReasoningEffort
+                $0.claudeReasoningEffort = request.bot.claudeReasoningEffort
                 $0.connections = request.bot.connections
                 $0.computerUse = request.bot.computerUse
                 $0.browserUse = request.bot.browserUse
@@ -366,7 +373,8 @@ final class ChatStore: ObservableObject {
             return
         }
         var config = AppConfig.current.with(Compaction.model(for: bot.modelChoice))
-        config.gptReasoningEffort = bot.reasoningEffort
+        config.gptReasoningEffort = bot.gptReasoningEffort
+        config.claudeReasoningEffort = bot.claudeReasoningEffort
         config.systemPrompt = Dreaming.instructions(bot: id)
         let input = [Message(role: .user, content: "Recent daily notes:\n\n" + notes)]
         dreaming.insert(id)
@@ -818,7 +826,8 @@ final class ChatStore: ObservableObject {
         moveToTop(id)
 
         var config = AppConfig.current.with(bot.modelChoice)
-        config.gptReasoningEffort = bot.reasoningEffort
+        config.gptReasoningEffort = bot.gptReasoningEffort
+        config.claudeReasoningEffort = bot.claudeReasoningEffort
         let catalog = connectorCatalog(for: config.provider)
         let enabled = catalog.filter { $0.isConnected && bot.connections?.contains($0.id) == true }
         var connectionNote = ""
@@ -941,7 +950,8 @@ final class ChatStore: ObservableObject {
         let older = Array(recent[..<cut])
         guard let through = older.last?.id else { return }
         var config = AppConfig.current.with(Compaction.model(for: bot.modelChoice))
-        config.gptReasoningEffort = bot.reasoningEffort
+        config.gptReasoningEffort = bot.gptReasoningEffort
+        config.claudeReasoningEffort = bot.claudeReasoningEffort
         config.systemPrompt = Compaction.instructions(bot: id)
         let input = [Message(role: .user, content: Compaction.prompt(summary: bot.hasSummary ? bot.summary : nil,
                                                                      messages: older))]

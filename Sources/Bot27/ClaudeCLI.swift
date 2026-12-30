@@ -196,7 +196,7 @@ struct ClaudeCLI {
             if !blocked.isEmpty { args += ["--disallowedTools", blocked.joined(separator: ",")] }
         }
         if !allowed.isEmpty { args += ["--allowedTools", allowed.joined(separator: ",")] }
-        if !config.claudeModel.isEmpty { args += ["--model", config.claudeModel] }
+        args += ClaudeModels.arguments(model: config.claudeModel, effort: config.claudeReasoningEffort)
         process.arguments = args
         var env = CLIEnvironment.make()
         env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] = "1"
