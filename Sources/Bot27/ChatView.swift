@@ -67,10 +67,43 @@ struct Transcript: View {
     private static let pageSize = 40
     @State private var firstMessageID: UUID?
     @State private var historyAnchor: UUID?
+    @State private var filling: Bool
 
     init(bot: Bot) {
         self.bot = bot
-        _firstMessageID = State(initialValue: bot.messages.suffix(Self.pageSize).first?.id)
+        // Laying out a whole page takes long enough to feel stuck, so a switch draws just
+        // the newest screenful; `fillPage` adds the rest of the page behind it.
+        let count = bot.messages.count
+        let start = Self.batchStart(in: bot.messages, before: count, height: 1200)
+        _firstMessageID = State(initialValue: start < count ? bot.messages[start].id : nil)
+        _filling = State(initialValue: start > max(0, count - Self.pageSize))
+    }
+
+    /// Index of the first message in a batch ending before `end` and roughly `height` points tall,
+    /// kept within the newest page. The estimate only sizes batches; it never affects layout.
+    private static func batchStart(in messages: [Message], before end: Int, height: CGFloat) -> Int {
+        let floor = max(0, messages.count - pageSize)
+        var start = end, total: CGFloat = 0
+        while start > floor, total < height {
+            start -= 1
+            let text = messages[start].content
+            let lines = text.utf8.reduce(text.utf8.count / 80 + 1) { $1 == 10 ? $0 + 1 : $0 }
+            let estimate = CGFloat(lines) * 20 + 30
+            total += messages[start].role == .user ? min(estimate, Fold.height + 60) : estimate
+        }
+        return start
+    }
+
+    /// Adds the rest of the newest page in small batches, leaving the main thread free between them.
+    private func fillPage() async {
+        let target = max(0, bot.messages.count - Self.pageSize)
+        while filling {
+            try? await Task.sleep(for: .milliseconds(30))
+            guard !Task.isCancelled else { return }
+            // Ends a pass after the last batch, so its layout still counts as filling.
+            guard firstMessageIndex > target else { filling = false; return }
+            firstMessageID = bot.messages[Self.batchStart(in: bot.messages, before: firstMessageIndex, height: 500)].id
+        }
     }
 
     private var firstMessageIndex: Int {
@@ -110,6 +143,9 @@ struct Transcript: View {
                         .foregroundStyle(Theme.secondary)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 8)
+                        // Holds its space while filling, so showing it doesn't shift the page.
+                        .opacity(filling ? 0 : 1)
+                        .disabled(filling)
                     }
                     ForEach(Array(bot.messages.enumerated().dropFirst(firstMessageIndex)), id: \.element.id) { i, message in
                         VStack(alignment: .leading, spacing: 10) {
@@ -139,18 +175,23 @@ struct Transcript: View {
                 .padding(.bottom, 16)
                 .frame(maxWidth: 940)
                 .frame(maxWidth: .infinity)
+                .background(BottomDistanceKeeper(active: filling))
             }
             .defaultScrollAnchor(.bottom)
-            .task(id: firstMessageID) {
-                // Position after layout; loading history keeps the previous first row in view.
+            .task {
+                // Position after layout; `BottomDistanceKeeper` holds it while the page fills.
                 await Task.yield()
                 guard !Task.isCancelled else { return }
-                if let historyAnchor {
-                    proxy.scrollTo(historyAnchor, anchor: .top)
-                    self.historyAnchor = nil
-                } else {
-                    proxy.scrollTo("bottom", anchor: .bottom)
-                }
+                proxy.scrollTo("bottom", anchor: .bottom)
+                await fillPage()
+            }
+            .task(id: firstMessageID) {
+                // Loading history keeps the previous first row in view.
+                guard let anchor = historyAnchor else { return }
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                proxy.scrollTo(anchor, anchor: .top)
+                historyAnchor = nil
             }
             .onChange(of: bot.messages.last?.id) {
                 proxy.scrollTo("bottom", anchor: .bottom)
@@ -167,6 +208,49 @@ struct Transcript: View {
         if cal.isDateInToday(date) { return "Today \(time)" }
         if cal.isDateInYesterday(date) { return "Yesterday \(time)" }
         return date.formatted(.dateTime.month(.abbreviated).day()) + " " + time
+    }
+}
+
+/// While active, keeps the enclosing scroll view the same distance from its bottom as content
+/// grows above. SwiftUI's scroll anchor doesn't, and scrolling to the bottom after each batch
+/// would undo the user's own scrolling.
+private struct BottomDistanceKeeper: NSViewRepresentable {
+    let active: Bool
+
+    func makeNSView(context: Context) -> KeeperView { KeeperView() }
+    func updateNSView(_ view: KeeperView, context: Context) { view.active = active }
+
+    final class KeeperView: NSView {
+        var active = false
+        private var height: CGFloat = 0
+        private var distance: CGFloat = 0
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            NotificationCenter.default.removeObserver(self)
+            guard window != nil, let scroll = enclosingScrollView, let document = scroll.documentView else { return }
+            document.postsFrameChangedNotifications = true
+            scroll.contentView.postsBoundsChangedNotifications = true
+            height = document.frame.height
+            distance = height - scroll.contentView.bounds.maxY
+            NotificationCenter.default.addObserver(self, selector: #selector(changed),
+                                                   name: NSView.frameDidChangeNotification, object: document)
+            NotificationCenter.default.addObserver(self, selector: #selector(changed),
+                                                   name: NSView.boundsDidChangeNotification, object: scroll.contentView)
+        }
+
+        @objc private func changed() {
+            guard let scroll = enclosingScrollView, let document = scroll.documentView else { return }
+            let clip = scroll.contentView
+            if active, document.frame.height != height {
+                height = document.frame.height
+                clip.scroll(to: NSPoint(x: clip.bounds.minX, y: max(0, height - distance - clip.bounds.height)))
+                scroll.reflectScrolledClipView(clip)
+            } else {
+                height = document.frame.height
+                distance = height - clip.bounds.maxY
+            }
+        }
     }
 }
 
