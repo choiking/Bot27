@@ -10,7 +10,7 @@ import Combine
     @Published private(set) var errors: [AppConfig.Provider: String] = [:]
     private var tasks: [AppConfig.Provider: Task<Void, Never>] = [:]
     private var lastAttempts: [AppConfig.Provider: Date] = [:]
-    private var paths: [AppConfig.Provider: String] = [:]
+    private var installs: [AppConfig.Provider: String] = [:]
     private var timer: Timer?
 
     init(automaticallyRefresh: Bool = true) {
@@ -28,17 +28,28 @@ import Combine
         }
     }
 
+    /// Identifies the CLI file in use, following symlinks, so an update in place is noticed.
+    static func install(of provider: AppConfig.Provider, custom: String) -> String {
+        guard let path = provider == .gpt ? CodexCLI.locate(custom: custom) : ClaudeCLI.locate(custom: custom) else { return custom }
+        let file = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        let info = try? FileManager.default.attributesOfItem(atPath: file)
+        let modified = (info?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        return "\(custom)|\(file)|\(info?[.systemFileNumber] ?? 0)|\(modified)"
+    }
+
     /// Check on launch, opening model settings, returning to the app, and hourly.
-    /// Failures retry after a minute; a changed CLI path invalidates the cooldown.
+    /// Failures retry after a minute; a changed CLI path or an
+    /// updated CLI invalidates the cooldown.
     func refreshIfNeeded(force: Bool = false) {
         for provider in AppConfig.Provider.allCases {
             let path = UserDefaults.standard.string(forKey: provider == .gpt ? "codexPath" : "claudePath") ?? ""
-            let pathChanged = paths[provider] != path
-            guard pathChanged || !refreshing.contains(provider) else { continue }
+            let install = Self.install(of: provider, custom: path)
+            let cliChanged = installs[provider] != install
+            guard cliChanged || !refreshing.contains(provider) else { continue }
             let elapsed = Date().timeIntervalSince(lastAttempts[provider] ?? .distantPast)
-            guard force || pathChanged || elapsed >= (errors[provider] == nil ? 3600 : 60) else { continue }
+            guard force || cliChanged || elapsed >= (errors[provider] == nil ? 3600 : 60) else { continue }
             tasks[provider]?.cancel()
-            paths[provider] = path
+            installs[provider] = install
             lastAttempts[provider] = Date()
             refreshing.insert(provider)
             errors[provider] = nil
