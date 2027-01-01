@@ -1,22 +1,30 @@
+import Combine
 import SwiftUI
 
 struct BotEditor: View {
-    enum Tab: String, CaseIterable { case tasks = "Tasks", routines = "Routines", settings = "Settings" }
-    enum SettingsSection: String, CaseIterable { case profile = "Profile", proactivity = "Proactivity", memory = "Memory" }
+    enum Tab: String {
+        case tasks = "Tasks", routines = "Routines"
+        case profile = "Profile", proactivity = "Proactivity", memory = "Memory"
+
+        var isSetting: Bool {
+            switch self {
+            case .tasks, .routines: false
+            case .profile, .proactivity, .memory: true
+            }
+        }
+    }
 
     @EnvironmentObject var store: ChatStore
     @ObservedObject private var modelCatalog = ModelCatalog.shared
     @Environment(\.dismiss) private var dismiss
     @State var request: EditorRequest
-    @State private var tab: Tab
-    @State private var settingsSection = SettingsSection.profile
+    @State private var hoveredTab: Tab?
     /// The notes files as opened; shown read-only.
     private let files: [MemoryFile: String]
     @State private var file = MemoryFile.user
 
     init(request: EditorRequest) {
         _request = State(initialValue: request)
-        _tab = State(initialValue: request.tab)
         files = Dictionary(uniqueKeysWithValues: MemoryFile.allCases.map { ($0, MemoryStore.read(request.bot.id, $0)) })
     }
 
@@ -29,62 +37,40 @@ struct BotEditor: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
-                BotAvatar(shape: request.bot.shape, color: request.bot.color, size: 46)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(headerTitle)
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(Theme.text)
-                        .lineLimit(1)
-                    Text(request.bot.modelChoice.name)
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(Theme.secondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-            }
+        HStack(spacing: 0) {
+            sidebar
+            Rectangle().fill(Theme.border).frame(width: 1)
+            VStack(alignment: .leading, spacing: 15) {
+                Text(request.tab.rawValue)
+                    .font(.system(size: 22, weight: .bold))
+                    .foregroundStyle(Theme.text)
+                    .accessibilityAddTraits(.isHeader)
 
-            DotTabBar(selection: $tab)
-
-            ScrollView {
-                Group {
-                    switch tab {
-                    case .tasks:
-                        JobsList(bot: $request.bot, routines: false, run: run)
-                    case .routines:
-                        JobsList(bot: $request.bot, routines: true, run: run)
-                    case .settings:
-                        VStack(alignment: .leading, spacing: 16) {
-                            SettingsPillBar(selection: $settingsSection)
-                            switch settingsSection {
-                            case .profile: profile
-                            case .proactivity: ProactivityView(bot: $request.bot)
-                            case .memory: memoryTab
-                            }
-                        }
-                    }
+                ScrollView {
+                    page
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 2)
                 }
-                .padding(.bottom, 4)
-            }
-            .scrollIndicators(.never)
-            .frame(height: 470)
+                .id(request.tab)
+                .scrollIndicators(.never)
+                .padding(.horizontal, request.tab.isSetting ? 0 : -10)
 
-            HStack {
-                if !request.isNew && tab == .settings {
-                    Button("Delete Bot", role: .destructive) {
-                        store.delete(request.bot.id)
-                        dismiss()
-                    }
+                Divider()
+                HStack(spacing: 10) {
+                    Spacer()
+                    Button("Cancel") { dismiss() }
+                        .keyboardShortcut(.cancelAction)
+                        .buttonStyle(EditorActionStyle(primary: false))
+                    Button(request.isNew ? "Create" : "Save") { save() }
+                        .keyboardShortcut(.defaultAction)
+                        .buttonStyle(EditorActionStyle(primary: true))
+                        .disabled(!canSave)
                 }
-                Spacer()
-                Button("Cancel") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                Button(request.isNew ? "Create" : "Save") { save() }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(!canSave)
             }
+            .padding(24)
         }
+        .frame(width: 656, height: 628)
+        .background(Theme.bg)
         .onChange(of: request.bot.modelChoice.provider) {
             request.bot.configureMail(nil)
             request.bot.calendarProgress = nil
@@ -96,9 +82,94 @@ struct BotEditor: View {
                 request.bot.jobList.append(job)
             }
         }
-        .padding(24)
-        .frame(width: 480)
-        .background(Theme.bg)
+    }
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 10) {
+                BotAvatar(shape: request.bot.shape, color: request.bot.color, size: 38)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(headerTitle)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Theme.text)
+                        .help(headerTitle)
+                    Text(request.bot.modelChoice.name)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Theme.secondary)
+                        .help(request.bot.modelChoice.name)
+                }
+                .lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 4)
+            .padding(.bottom, 18)
+
+            sidebarRow(.tasks, icon: "checkmark.circle")
+            sidebarRow(.routines, icon: "arrow.triangle.2.circlepath")
+
+            Divider().padding(.horizontal, 6).padding(.vertical, 10)
+            FieldLabel("Settings")
+                .padding(.horizontal, 10)
+                .padding(.bottom, 6)
+                .accessibilityAddTraits(.isHeader)
+
+            sidebarRow(.profile, icon: "person")
+            sidebarRow(.proactivity, icon: "bolt")
+            sidebarRow(.memory, icon: "book")
+
+            Spacer()
+            if !request.isNew && request.tab.isSetting {
+                Button(role: .destructive) {
+                    store.delete(request.bot.id)
+                    dismiss()
+                } label: {
+                    Label("Delete Bot", systemImage: "trash")
+                        .foregroundStyle(.red)
+                        .padding(.horizontal, 10)
+                        .frame(height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 24)
+        .frame(width: 175)
+        .background(Theme.sidebar)
+    }
+
+    private func sidebarRow(_ tab: Tab, icon: String) -> some View {
+        let selected = request.tab == tab
+        return Button {
+            request.tab = tab
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: icon)
+                    .font(.system(size: 16))
+                    .frame(width: 18)
+                Text(tab.rawValue)
+                    .font(.system(size: 14, weight: selected ? .semibold : .regular))
+            }
+            .foregroundStyle(Theme.text)
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+            .background(selected ? Theme.selected : hoveredTab == tab ? Theme.hover : .clear,
+                        in: RoundedRectangle(cornerRadius: 7))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .onHover { hoveredTab = $0 ? tab : (hoveredTab == tab ? nil : hoveredTab) }
+    }
+
+    @ViewBuilder private var page: some View {
+        switch request.tab {
+        case .tasks, .routines:
+            JobsList(bot: $request.bot, routines: request.tab == .routines, run: run)
+        case .profile: profile
+        case .proactivity: ProactivityView(bot: $request.bot)
+        case .memory: memoryTab
+        }
     }
 
     private func save() {
@@ -166,7 +237,7 @@ struct BotEditor: View {
                 HStack(spacing: 10) {
                     ForEach(0..<Theme.avatarShapes, id: \.self) { shape in
                         Button { request.bot.shape = shape } label: {
-                            BotAvatar(shape: shape, color: request.bot.color, size: 34)
+                            BotAvatar(shape: shape, color: request.bot.color, size: 38)
                                 .padding(5)
                                 .background(RoundedRectangle(cornerRadius: 10)
                                     .stroke(request.bot.shape == shape ? Theme.text : .clear, lineWidth: 2))
@@ -174,17 +245,18 @@ struct BotEditor: View {
                         .buttonStyle(.plain)
                     }
                 }
-                HStack(spacing: 10) {
+                HStack(spacing: 11) {
                     ForEach(Theme.avatarColors.indices, id: \.self) { i in
                         Button { request.bot.color = i } label: {
                             Circle().fill(Theme.avatarColors[i])
-                                .frame(width: 22, height: 22)
+                                .frame(width: 24, height: 24)
                                 .padding(3)
                                 .overlay(Circle().stroke(request.bot.color == i ? Theme.text : .clear, lineWidth: 2))
                         }
                         .buttonStyle(.plain)
                     }
                 }
+                .padding(.top, 5)
             }
 
             VStack(alignment: .leading, spacing: 6) {
@@ -201,7 +273,8 @@ struct BotEditor: View {
                 } label: {
                     Text(request.bot.modelChoice.name)
                 }
-                .fixedSize()
+                .profileMenu()
+                .help(request.bot.modelChoice.name)
             }
 
             if modelCatalog.efforts(for: request.bot.modelChoice.provider, model: request.bot.modelChoice.id)?.isEmpty != true {
@@ -210,7 +283,7 @@ struct BotEditor: View {
                     ReasoningPicker(title: "Reasoning effort", provider: request.bot.modelChoice.provider,
                                     model: request.bot.modelChoice.id, selection: $request.bot.reasoningEffort)
                     .labelsHidden()
-                    .fixedSize()
+                    .profileMenu()
                     Text("Higher effort gives the model more time to think and may use more of your usage allowance.")
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.secondary)
@@ -252,7 +325,8 @@ struct BrowserUsePicker: View {
                 Toggle(isOn: Binding(get: { bot.browserUse == true },
                                      set: { bot.browserUse = $0 ? true : nil })) {
                     Text("Let this bot use Google Chrome to open, read and act on web pages")
-                        .font(.system(size: 13))
+                        .font(.system(size: 12))
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .toggleStyle(.switch)
                 .controlSize(.mini)
@@ -303,7 +377,8 @@ struct ComputerUsePicker: View {
                                          if on { ComputerPermissions.request() }
                                      })) {
                     Text("Let this bot see the screen and use the mouse and keyboard")
-                        .font(.system(size: 13))
+                        .font(.system(size: 12))
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .toggleStyle(.switch)
                 .controlSize(.mini)
@@ -329,67 +404,33 @@ struct ComputerUsePicker: View {
     }
 }
 
-struct DotTabBar: View {
-    @Binding var selection: BotEditor.Tab
-    @State private var hovered: BotEditor.Tab?
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 22) {
-                ForEach(BotEditor.Tab.allCases, id: \.self) { item in
-                    let active = selection == item
-                    Button {
-                        withAnimation(.easeOut(duration: 0.14)) { selection = item }
-                    } label: {
-                        VStack(spacing: 8) {
-                            Text(item.rawValue)
-                                .font(.system(size: 14, weight: active ? .semibold : .medium))
-                                .foregroundStyle(active ? Theme.text : hovered == item ? Theme.text.opacity(0.75) : Theme.secondary)
-                            Capsule()
-                                .fill(active ? Theme.text : .clear)
-                                .frame(height: 2)
-                        }
-                        .fixedSize(horizontal: true, vertical: false)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .onHover { hovered = $0 ? item : (hovered == item ? nil : hovered) }
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 4)
-            Rectangle().fill(Theme.border).frame(height: 1)
+private extension View {
+    @ViewBuilder func profileMenu() -> some View {
+        if #available(macOS 26, *) {
+            self.buttonSizing(.flexible)
+                .frame(width: 186)
+                .padding(.vertical, 3)
+        } else {
+            self.frame(width: 186, alignment: .leading)
         }
     }
 }
 
-struct SettingsPillBar: View {
-    @Binding var selection: BotEditor.SettingsSection
+private struct EditorActionStyle: ButtonStyle {
+    let primary: Bool
+    @Environment(\.isEnabled) private var enabled
 
-    var body: some View {
-        HStack(spacing: 4) {
-            ForEach(BotEditor.SettingsSection.allCases, id: \.self) { item in
-                let active = selection == item
-                Button {
-                    withAnimation(.easeOut(duration: 0.14)) { selection = item }
-                } label: {
-                    Text(item.rawValue)
-                        .font(.system(size: 12.5, weight: active ? .semibold : .medium))
-                        .foregroundStyle(active ? Theme.text : Theme.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
-                        .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(active ? Color.white : .clear)
-                                .shadow(color: active ? .black.opacity(0.06) : .clear, radius: 2, y: 1)
-                        )
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(3)
-        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.selected))
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+        configuration.label
+            .font(.system(size: 13, weight: primary ? .semibold : .medium))
+            .foregroundStyle(primary ? .white : Theme.text)
+            .padding(.horizontal, 15)
+            .frame(height: 28)
+            .background(primary ? Theme.userBubble : Theme.card, in: shape)
+            .overlay(shape.stroke(Theme.border))
+            .contentShape(shape)
+            .opacity(enabled ? (configuration.isPressed ? 0.7 : 1) : 0.4)
     }
 }
 
@@ -461,7 +502,7 @@ struct JobsList: View {
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(Theme.secondary)
                         .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
+                        .padding(.bottom, 4)
                     ForEach(jobs) { job in
                         RoutineRow(job: job,
                                    toggle: { on in
@@ -508,7 +549,7 @@ struct JobsList: View {
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(Theme.secondary)
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
+                    .padding(.bottom, 4)
                 ForEach(items) { job in
                     TaskRow(job: job, queued: store.isQueued(bot: bot.id, job: job.id),
                             edit: { editing = JobEditRequest(job: job, isNew: false) },
@@ -553,28 +594,28 @@ struct TaskRow: View {
     @ViewBuilder private var icon: some View {
         switch status {
         case .completed:
-            Image(systemName: "checkmark.circle.fill").foregroundStyle(.white, Color(white: 0.76))
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(.white, Theme.secondary)
         case .needsAttention:
-            Image(systemName: "minus.circle.fill").foregroundStyle(.white, Color(red: 1, green: 0.74, blue: 0))
+            Image(systemName: "minus.circle.fill").foregroundStyle(.white, Color.orange)
         case .running:
             ProgressView().controlSize(.small)
         case .inProgress:
-            Image(systemName: queued ? "clock" : "circle").foregroundStyle(Color(white: 0.76))
+            Image(systemName: queued ? "clock" : "circle").foregroundStyle(Theme.secondary)
         }
     }
 
     var body: some View {
         HStack(spacing: 8) {
             Button(action: edit) {
-                HStack(alignment: .top, spacing: 10) {
-                    icon.font(.system(size: 13)).frame(width: 16, height: 18).accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 13) {
+                    icon.font(.system(size: 19)).frame(width: 21, height: 21).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
                         Text(job.title)
                             .font(.system(size: 14, weight: .medium))
                             .foregroundStyle(Theme.text)
                         Text(summary)
                             .font(.system(size: 13, weight: .regular))
-                            .foregroundStyle(Theme.secondary.opacity(0.88))
+                            .foregroundStyle(Theme.secondary)
                     }
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -586,7 +627,7 @@ struct TaskRow: View {
                 Button(action: run) {
                     Image(systemName: "play.fill")
                         .font(.system(size: 11))
-                        .foregroundStyle(hover ? Theme.text : Theme.secondary.opacity(0.65))
+                        .foregroundStyle(hover ? Theme.text : Theme.secondary)
                         .frame(width: 24, height: 24)
                         .contentShape(Rectangle())
                 }
@@ -595,7 +636,7 @@ struct TaskRow: View {
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 10)
-        .padding(.vertical, 9)
+        .padding(.vertical, 6)
         .background(hover ? Theme.hover : .clear, in: RoundedRectangle(cornerRadius: 11))
         .onHover { hover = $0 }
     }
@@ -608,50 +649,63 @@ struct RoutineRow: View {
     let run: () -> Void
     @State private var hover = false
 
-    private var status: String {
-        if job.isDone, let ran = job.lastRun { return "Done " + ran.formatted(date: .abbreviated, time: .shortened) }
-        var parts: [String] = []
-        if job.enabled, let next = job.nextSlot(after: Date()) {
-            parts.append("Next " + next.formatted(date: .abbreviated, time: .shortened))
+    private var timing: (subtitle: String, tooltip: String) {
+        let schedule = job.kind == .interval && job.runWindow == nil
+            ? "Every \(job.intervalMinutes ?? 10) minutes" : job.scheduleText
+        var details = [job.scheduleText]
+        var subtitle = schedule
+        if job.enabled, !job.isDone, let next = job.nextSlot(after: Date()) {
+            let time = Calendar.current.isDateInToday(next)
+                ? next.formatted(date: .omitted, time: .shortened)
+                : next.formatted(.dateTime.month(.abbreviated).day().hour().minute())
+            subtitle += " · Next " + time
+            details.append("Next " + next.formatted(date: .abbreviated, time: .shortened))
         }
-        if let ran = job.lastRun { parts.append("Last " + ran.formatted(date: .abbreviated, time: .shortened)) }
-        return parts.joined(separator: " · ")
+        if let ran = job.lastRun {
+            let last = (job.isDone ? "Done " : "Last ") + ran.formatted(date: .abbreviated, time: .shortened)
+            if job.isDone || !job.enabled { subtitle += " · " + last }
+            details.append(last)
+        }
+        return (subtitle, details.joined(separator: "\n"))
     }
 
     var body: some View {
+        let timing = self.timing
         HStack(spacing: 8) {
             Button(action: edit) {
-                HStack(alignment: .top, spacing: 10) {
+                HStack(spacing: 13) {
                     Image(systemName: "clock.arrow.circlepath")
-                        .font(.system(size: 13))
-                        .foregroundStyle(job.enabled && !job.isDone ? Color.green : Color(white: 0.72))
-                        .frame(width: 16, height: 18)
+                        .font(.system(size: 19))
+                        .foregroundStyle(job.enabled && !job.isDone ? Color.green : Theme.secondary)
+                        .frame(width: 21, height: 21)
                         .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 2) {
                         Text(job.title.isEmpty ? "Untitled" : job.title)
                             .font(.system(size: 14, weight: .medium))
                             .foregroundStyle(Theme.text)
-                        Text(status.isEmpty ? job.scheduleText : "\(job.scheduleText) · \(status)")
+                        Text(timing.subtitle)
+                            .lineLimit(2)
                             .font(.system(size: 13, weight: .regular))
-                            .foregroundStyle(Theme.secondary.opacity(0.88))
+                            .foregroundStyle(Theme.secondary)
                     }
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .contentShape(Rectangle())
             }
-            .help(status.isEmpty ? job.scheduleText : "\(job.scheduleText)\n\(status)")
+            .help(timing.tooltip)
             if !job.isDone {
-                Toggle("", isOn: Binding(get: { job.enabled }, set: toggle))
+                Toggle(job.title, isOn: Binding(get: { job.enabled }, set: toggle))
                     .toggleStyle(.switch)
-                    .controlSize(.mini)
+                    .controlSize(.small)
+                    .tint(.blue)
                     .labelsHidden()
                     .help(job.enabled ? "Pause routine" : "Resume routine")
             }
             Button(action: run) {
                 Image(systemName: "play.fill")
                     .font(.system(size: 11))
-                    .foregroundStyle(hover ? Theme.text : Theme.secondary.opacity(0.65))
+                    .foregroundStyle(hover ? Theme.text : Theme.secondary)
                     .frame(width: 24, height: 24)
                     .contentShape(Rectangle())
             }
@@ -659,7 +713,7 @@ struct RoutineRow: View {
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 10)
-        .padding(.vertical, 9)
+        .padding(.vertical, 6)
         .background(hover ? Theme.hover : .clear, in: RoundedRectangle(cornerRadius: 11))
         .onHover { hover = $0 }
     }

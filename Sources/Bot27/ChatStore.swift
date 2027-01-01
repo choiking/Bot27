@@ -421,7 +421,7 @@ final class ChatStore: ObservableObject {
         bot.modelChoice = .defaultChoice
         bot.gptReasoningEffort = AppConfig.current.gptReasoningEffort
         bot.claudeReasoningEffort = AppConfig.current.claudeReasoningEffort
-        editor = EditorRequest(bot: bot, isNew: true, tab: .settings)
+        editor = EditorRequest(bot: bot, isNew: true, tab: .profile)
     }
 
     func edit(_ id: UUID, tab: BotEditor.Tab = .tasks) {
