@@ -16,5 +16,5 @@ if [[ -z "${SDKROOT:-}" ]]; then
   done
 fi
 swiftc -parse-as-library -enable-bare-slash-regex -target "$(uname -m)-apple-macosx14.0" \
-  -module-cache-path "$cache" "${sources[@]}" Tests/MailChecks.swift Tests/CalendarChecks.swift Tests/TaskTrackingChecks.swift -o "$work/mail"
+  -module-cache-path "$cache" "${sources[@]}" Tests/MailChecks.swift Tests/CalendarChecks.swift Tests/TaskTrackingChecks.swift Tests/CheckInChecks.swift -o "$work/mail"
 "$work/mail" "$@"

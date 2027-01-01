@@ -23,7 +23,10 @@ struct Message: Identifiable, Codable, Equatable {
     /// A small label instead of a bubble, e.g. "Gmail connected".
     var notice: String? = nil
     var mailWatchID: UUID? = nil
-    var isSourceUpdate: Bool { role == .assistant && (notice == MailSettings.notice || notice == CalendarProgress.notice) }
+    var isCheckIn: Bool { role == .assistant && notice == CheckInProgress.notice }
+    var isSourceUpdate: Bool {
+        role == .assistant && (notice == MailSettings.notice || notice == CalendarProgress.notice || isCheckIn)
+    }
 }
 
 struct JobNote: Codable, Equatable {
@@ -61,6 +64,7 @@ struct Bot: Identifiable, Codable, Equatable {
     var mailSettings: MailSettings? = nil
     var mailProgress: MailProgress? = nil
     var calendarProgress: CalendarProgress? = nil
+    var checkInProgress: CheckInProgress? = nil
 
     var activeCalendarID: String? {
         let expected = modelChoice.provider == .gpt ? CodexConnectors.calendarID : CalendarReader.claudeID
@@ -272,6 +276,10 @@ final class ChatStore: ObservableObject {
     /// Bots whose dreaming pass is running.
     private var dreaming: Set<UUID> = []
     private var scheduler: Timer?
+    private var checkingIn: UUID?
+    private var lastCheckInBot: UUID?
+    private var checkInTask: Task<Void, Never>?
+    private var checkInTimeout: Task<Void, Never>?
     private var calendarTask: Task<Void, Never>?
     private var checkingCalendar: UUID?
     private var lastCalendarBot: UUID?
@@ -313,6 +321,7 @@ final class ChatStore: ObservableObject {
                 }
             }
             bots[i].restoreTaskReports()
+            bots[i].migrateCheckIns()
         }
         for bot in bots { MemoryStore.setUp(bot) }
         archiveDailyNotes()
@@ -425,10 +434,12 @@ final class ChatStore: ObservableObject {
         request.bot.configureMail(request.bot.mailSettings)
         if request.bot.activeCalendarID == nil { request.bot.calendarProgress = nil }
         if request.isNew {
+            if request.bot.preferences.automaticCheckIns == nil { request.bot.checkInsEnabled = false }
             MemoryStore.setUp(request.bot)
             bots.insert(request.bot, at: 0)
             select(request.bot.id)
         } else {
+            cancelCheckIn(request.bot.id)
             if let current = bots.first(where: { $0.id == request.bot.id }) {
                 if current.activeMailSettings != request.bot.activeMailSettings || current.modelChoice != request.bot.modelChoice
                     || current.preferences.tracksTasks != request.bot.preferences.tracksTasks {
@@ -812,10 +823,66 @@ final class ChatStore: ObservableObject {
         }
         checkDueMail(now: now)
         checkDueCalendar(now: now)
+        checkInIfDue(now: now)
         // One bot dreams at a time.
         if Dreaming.enabled, dreaming.isEmpty,
            let bot = bots.first(where: { !streaming.contains($0.id) && Dreaming.due(last: $0.lastDream, now: now) }) {
             dream(bot.id)
+        }
+    }
+
+    // MARK: - Proactive check-ins
+
+    private func cancelCheckIn(_ id: UUID) {
+        guard checkingIn == id else { return }
+        checkInTask?.cancel()
+        checkInTimeout?.cancel()
+        checkInTimeout = nil
+        checkInTask = nil
+        checkingIn = nil
+    }
+
+    private func checkInIfDue(now: Date) {
+        guard checkingIn == nil else { return }
+        let start = bots.firstIndex { $0.id == lastCheckInBot }.map { $0 + 1 } ?? 0
+        for bot in bots[start...] + bots[..<start] where bot.checkInsEnabled {
+            let id = bot.id
+            guard !streaming.contains(id), !compacting.contains(id), !dreaming.contains(id),
+                  checkingMail != id, checkingCalendar != id, editor?.bot.id != id,
+                  selectedID != id || draft.isEmpty else { continue }
+            var progress = bot.checkInProgress ?? CheckInProgress()
+            guard progress.due(bot, now: now) else { continue }
+            let notes = MemoryStore.notes(for: id, .user)
+            guard let plan = CheckInPlan(bot: bot, now: now, userNotes: notes) else { continue }
+            // Reserve the slot before launching. A silent result, error or restart must
+            // never turn the 30-second scheduler into a loop of paid model calls.
+            progress.lastReview = now
+            mutate(id) { $0.checkInProgress = progress }
+            save()
+            checkingIn = id
+            lastCheckInBot = id
+            let config = AppConfig.current.with(bot.modelChoice)
+            checkInTask = Task { [weak self] in
+                let suggestion = await plan.review(config: config)
+                guard let self, !Task.isCancelled, self.checkingIn == id else { return }
+                self.checkInTimeout?.cancel()
+                self.checkInTimeout = nil
+                self.checkInTask = nil
+                self.checkingIn = nil
+                let finished = Date()
+                guard let suggestion, let live = self.bots.first(where: { $0.id == id }),
+                      !self.streaming.contains(id), self.selectedID != id || self.draft.isEmpty,
+                      self.editor?.bot.id != id, plan.isCurrent(original: bot, live: live, now: finished),
+                      MemoryStore.notes(for: id, .user) == notes else { return }
+                self.mutate(id) { $0.checkInProgress?.record(suggestion.source, at: finished) }
+                self.postUpdate(suggestion.message, notice: CheckInProgress.notice, bot: id)
+                self.save()
+            }
+            checkInTimeout = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(120)) } catch { return }
+                self?.cancelCheckIn(id)
+            }
+            break
         }
     }
 
@@ -998,6 +1065,7 @@ final class ChatStore: ObservableObject {
     func setModel(_ id: UUID, _ choice: ModelChoice) {
         cancelMail(id)
         cancelCalendar(id)
+        cancelCheckIn(id)
         mutate(id) {
             $0.modelChoice = choice
             $0.configureMail($0.mailSettings)
@@ -1009,6 +1077,7 @@ final class ChatStore: ObservableObject {
     func clear(_ id: UUID) {
         cancelMail(id)
         cancelCalendar(id)
+        cancelCheckIn(id)
         stop(id)
         deleteAttachments(of: id)
         mutate(id) {
@@ -1022,6 +1091,7 @@ final class ChatStore: ObservableObject {
     func delete(_ id: UUID) {
         cancelMail(id)
         cancelCalendar(id)
+        cancelCheckIn(id)
         stop(id)
         deleteAttachments(of: id)
         MemoryStore.delete(id)
@@ -1160,6 +1230,7 @@ final class ChatStore: ObservableObject {
         guard let bot = bots.first(where: { $0.id == id }) else { return }
         cancelMail(id)
         cancelCalendar(id)
+        cancelCheckIn(id)
         let isTask = bot.currentTaskIndex != nil
         let isTrackedTask = bot.currentTaskIndex.map { bot.jobList[$0].tracking != nil } ?? false
         if isTask {
@@ -1167,7 +1238,10 @@ final class ChatStore: ObservableObject {
         }
         // Persist the user's message and daily notes even if the provider never replies.
         save()
-        let usable: (Message) -> Bool = { $0.isError != true && !$0.isSourceUpdate && !($0.notice != nil && $0.content.isEmpty) }
+        // A user can answer a check-in directly. Never feed raw external alerts into chat.
+        let usable: (Message) -> Bool = {
+            $0.isError != true && (!$0.isSourceUpdate || $0.isCheckIn) && !($0.notice != nil && $0.content.isEmpty)
+        }
         let routineStart = max(0, bot.messages.lastIndex(where: { $0.job != nil }) ?? bot.messages.count - 1)
         let history = isolated ? Array(bot.messages[routineStart...]).filter(usable) : bot.recentMessages.filter(usable)
         let daily = DailyNotes.recent(for: id)

@@ -192,6 +192,7 @@ import Foundation
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
+        try await checkProactiveReviews(folder: folder, calendar: calendar)
         try await checkCalendar(folder: folder, calendar: calendar)
         let cli = folder.appendingPathComponent("offline")
         let stub = #"""

@@ -3,6 +3,7 @@ import SwiftUI
 struct ProactivityView: View {
     @EnvironmentObject private var store: ChatStore
     @Binding var bot: Bot
+    @AppStorage("notifyEnabled") private var notificationsEnabled = true
 
     // Only present sources that can produce automatic updates. Keep the row
     // visible when signed out so the user can still revoke an existing grant.
@@ -55,6 +56,20 @@ struct ProactivityView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .whiteField(padding: 12)
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                Toggle("Proactive check-ins", isOn: $bot.checkInsEnabled)
+                    .toggleStyle(.switch).controlSize(.small)
+                let level = bot.preferences.level
+                Text("Use this bot’s model \(level.reviewHours == 1 ? "hourly" : "every \(level.reviewHours) hours") to review recent chats, saved preferences and open tasks. Up to \(level.checkInLimit) \(level.checkInLimit == 1 ? "message" : "messages") a day.")
+                    .font(.system(size: 12)).foregroundStyle(Theme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if bot.checkInsEnabled && !notificationsEnabled {
+                    Text("Chat only. Turn on Notifications in Bot27 Settings for desktop alerts.")
+                        .font(.system(size: 12)).foregroundStyle(Theme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             VStack(alignment: .leading, spacing: 5) {

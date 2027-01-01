@@ -4,6 +4,7 @@ import Foundation
 struct ProactivitySettings: Codable, Equatable {
     var level: Level = .balanced
     var frequency: Frequency = .auto
+    var automaticCheckIns: Bool?
     var automaticTasks: Bool?
     var tracksTasks: Bool {
         get { automaticTasks ?? true }

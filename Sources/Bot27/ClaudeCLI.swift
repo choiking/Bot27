@@ -188,6 +188,7 @@ struct ClaudeCLI {
         }
         if let restrictedTools {
             args += ["--permission-mode", "dontAsk", "--no-chrome"]
+            if restrictedTools.isEmpty { args.append("--strict-mcp-config") }
             allowed = restrictedTools.sorted()
             let blocked = allConnectors.flatMap { connector in
                 connectors.contains(where: { $0.id == connector.id })

@@ -45,6 +45,20 @@
 - **GPT 数据源**：在 ChatGPT 中用与 `codex login` 相同的账号连接 Gmail 或 Google Calendar，再在 Bot 的 **Settings → Proactivity → Data sources** 中开启。
 - **Claude 浏览器操作**：安装 [Claude in Chrome](https://code.claude.com/docs/en/chrome#prerequisites)，并登录与 Claude Code 相同的账号。
 
+## 主动思考
+
+在 Bot 的 **Settings → Proactivity → Proactive check-ins** 中单独开关。升级时，已开启 Gmail 或 Google 日历后台检查的 Bot 默认开启。新建 Bot 和原来只用聊天的 Bot 默认关闭。之后开关数据源不会改变这项设置。
+
+Bot27 运行期间，Bot 会在当地时间 08:00–22:00 使用所选 GPT 或 Claude 模型，结合近 7 天最多 16 条普通聊天消息、对话摘要、用户偏好、未完成的任务和已有提醒，判断现在是否值得跟进。每次评估会占用模型额度。无需连接邮箱或日历，也不会额外查询它们。后台只用 `USER.md` 的偏好条目，不读取私有 `MEMORY.md` 和附件。建议只发到该 Bot 的聊天，不执行任务或修改记录。
+
+| 主动程度 | 评估间隔 | 每天最多主动发言 |
+| --- | --- | --- |
+| Low | 4 小时 | 1 条 |
+| Balanced | 2 小时 | 2 条 |
+| High | 1 小时 | 4 条 |
+
+数据源检查频率单独生效。聊天结束后至少等 10 分钟，同一条依据 72 小时内不重复提醒。没有合适的建议时保持安静。如需桌面横幅，请在应用的 **Settings → Notifications** 打开 **Notify me about new replies**。
+
 ## 自动跟踪待办
 
 每个 Bot 默认开启 **Settings → Proactivity → Automatically track tasks**。在新对话中提到“周五前要交报销单”，Bot 可以在 **Tasks** 创建待办。之后说“已经交了”，或已启用的 Gmail 检查收到对应的完成确认，Bot 可以更新原条目并归入 **Completed**。只完成部分步骤时，摘要会显示剩余事项。识别由当前模型在回复和邮件检查时完成，不额外发起模型请求，也不批量扫描旧聊天。

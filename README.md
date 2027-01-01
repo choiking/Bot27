@@ -45,6 +45,20 @@
 - **GPT data sources** — Connect Gmail or Google Calendar in ChatGPT with the same account as `codex login`, then turn it on under **Settings → Proactivity → Data sources**.
 - **Claude browser use:** install [Claude in Chrome](https://code.claude.com/docs/en/chrome#prerequisites) and sign in with your Claude Code account.
 
+## Proactive check-ins
+
+Each bot has an independent **Settings → Proactivity → Proactive check-ins** switch. On upgrade, bots already monitoring Gmail or Google Calendar start with check-ins on. New bots and existing chat-only bots start with check-ins off. Changing a data source later leaves this switch alone.
+
+While Bot27 is running between 08:00 and 22:00 local time, the selected GPT or Claude model can review up to 16 recent chat messages from the past week, the conversation summary, saved preferences from `USER.md`, open tasks and recent reminders. Reviews use your model allowance. They work without connections and skip private `MEMORY.md`, attachments and live service queries. A review can only suggest a next step in this bot’s chat. It cannot run tasks or edit your records.
+
+| Level | Review interval | Maximum check-ins per day |
+| --- | --- | --- |
+| Low | 4 hours | 1 |
+| Balanced | 2 hours | 2 |
+| High | 1 hour | 4 |
+
+Data check frequency is separate. Reviews wait at least 10 minutes after a conversation. A task or message can prompt at most one check-in in 72 hours. The bot stays quiet if nothing warrants attention. For desktop alerts, enable **Notify me about new replies** under **Settings → Notifications**.
+
 ## Automatic task tracking
 
 **Settings → Proactivity → Automatically track tasks** is on by default for each bot. Mention “I need to submit my receipts by Friday” in a new chat message and the bot can add a to-do under **Tasks**. Later, “I submitted them” or a matching Gmail confirmation can move it to **Completed**. Partial progress updates the summary. Detection runs within existing replies and Gmail reviews, without extra model requests or a bulk scan of past chats.
