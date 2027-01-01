@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Opt-in Gmail metadata/policy check. No model turns and no mailbox tool calls.
+"""Opt-in Gmail metadata/policy check. No model turns. Only --probe-ids calls a mailbox tool.
 
 Run with --live /absolute/path/to/codex after connecting Gmail in ChatGPT.
 """
@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 APP_ID = 'connector_2128aebfecb84f64a069897515042a44'
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--live', required=True, metavar='CODEX_PATH')
+parser.add_argument('--probe-ids', action='store_true', help='Test ID-only searches without printing or saving IDs')
 args = parser.parse_args()
 
 # Share the standalone adapter stubs without importing/executing the browser test.
@@ -28,7 +29,19 @@ support = support.split('@main struct Harness')[0]
 harness = support + r'''
 @main struct Harness {
     static func main() async throws {
-        let gmail = await CodexConnectors.discover(custom: CommandLine.arguments[1])
+        let gmail = await CodexConnectors.discover(custom: CommandLine.arguments[1]).first { $0.id == CodexConnectors.gmailID }!
+        if CommandLine.arguments.contains("--probe-ids") {
+            let empty = "in:inbox after:2208988800"
+            let recent = "in:inbox -from:me after:\(Int(Date().timeIntervalSince1970) - 300)"
+            guard gmail.allowedTools.map(Connector.shortName).contains("search_email_ids"),
+                  let ids = await CodexConnectors.searchIDs(custom: CommandLine.arguments[1], queries: [empty, recent]),
+                  ids[empty]?.isEmpty == true, ids[recent] != nil else {
+                print("Unavailable")
+                return
+            }
+            print("PASS: ID-only probes through the production adapter, no model turn")
+            return
+        }
         let result: [String: Any] = ["status": gmail.status,
             "tools": gmail.allowedTools.map(Connector.shortName),
             "arguments": CodexConnectors.arguments(for: [gmail]),
@@ -49,8 +62,14 @@ with tempfile.TemporaryDirectory(prefix='bot27-gmail-live-') as directory:
     source.write_text(harness)
     subprocess.run(['swiftc', '-parse-as-library', '-enable-bare-slash-regex', '-module-cache-path', str(tmp / 'modules'),
                     *[str(ROOT / 'Sources/Bot27' / name) for name in
-                      ['NativeBrowser.swift', 'CodexCLI.swift', 'CLIEnvironment.swift', 'CodexConnectors.swift', 'Connectors.swift']],
+                      ['NativeBrowser.swift', 'CodexModels.swift', 'CodexCLI.swift', 'CLIEnvironment.swift', 'CodexConnectors.swift', 'Connectors.swift']],
                     str(source), '-o', str(binary)], check=True)
+    if args.probe_ids:
+        probe = subprocess.run([str(binary), codex, '--probe-ids'], env=env, capture_output=True, text=True,
+                               timeout=90, check=True)
+        assert probe.stdout.startswith("PASS:"), "ID-only probe failed"
+        print(probe.stdout.strip())
+        raise SystemExit()
     result = subprocess.run([str(binary), codex], env=env, capture_output=True, text=True, timeout=40, check=True)
     discovered = json.loads(result.stdout)
     assert discovered['status'] == 'connected', discovered['status']

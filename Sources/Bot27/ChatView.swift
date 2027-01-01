@@ -314,6 +314,16 @@ struct MessageRow: View {
                     }
                 }
             }
+        case .assistant where message.isSourceUpdate:
+            Text(verbatim: message.content)
+                .font(.system(size: 14.5))
+                .lineSpacing(3)
+                .textSelection(.enabled)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Theme.bubble))
+                .frame(maxWidth: maxBubble, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
         case .assistant:
             let streaming = store.isStreaming && isLast
             let parts = streaming ? (body: message.content, question: nil, options: [])
@@ -346,6 +356,21 @@ struct MessageRow: View {
                         OptionsCard(question: parts.question, options: parts.options,
                                     enabled: isLast && !store.isStreaming)
                             .frame(maxWidth: maxBubble, alignment: .leading)
+                    }
+                    if let watchID = message.mailWatchID, let bot = store.selectedBot,
+                       let watch = bot.mailSettings?.watches.first(where: { $0.id == watchID }) {
+                        let done = bot.mailProgress?.resolved.contains(watch.key) == true
+                        HStack(spacing: 8) {
+                            Label(done ? "Reply received" : "Watching for a reply", systemImage: done ? "checkmark.circle" : "envelope")
+                                .foregroundStyle(Theme.secondary)
+                                .help(watch.subject)
+                            if !done {
+                                Button("Stop") { store.stopMailWatch(bot: bot.id, watch: watchID) }
+                                    .buttonStyle(.link)
+                                    .accessibilityLabel("Stop watching for this reply")
+                            }
+                        }
+                        .font(.system(size: 12))
                     }
                     ForEach(Array((message.connectNotes ?? []).enumerated()), id: \.offset) { _, note in
                         ConnectNoteCard(note: note, messageID: message.id)
@@ -566,7 +591,10 @@ struct ConnectNoteCard: View {
 
     private var state: ConnectNote.State {
         if !isComputer && !isBrowser && (note.state == .requested || note.state == .unavailable) {
-            return connector?.isConnected == true ? .requested : .unavailable
+            guard let connector, connector.canEnable else {
+                return .unavailable
+            }
+            return .requested
         }
         return note.state
     }
@@ -609,7 +637,7 @@ struct ConnectNoteCard: View {
                         .padding(.vertical, 5)
                         .background(Capsule().fill(Theme.chip))
                     Link(provider == .gpt ? "Open ChatGPT" : "Open claude.ai",
-                         destination: provider == .gpt ? CodexConnectors.setupURL : URL(string: "https://claude.ai/settings/connectors")!)
+                         destination: connector?.connectionURL ?? (provider == .gpt ? URL(string: "https://chatgpt.com/apps")! : URL(string: "https://claude.ai/settings/connectors")!))
                         .buttonStyle(BlackCapsuleStyle())
                 default:
                     EmptyView()
@@ -672,11 +700,17 @@ struct ConnectNoteCard: View {
             }
             return text
         case .requested:
+            if connector?.isGoogleCalendar == true {
+                return "Read Google Calendar and automatically remind you about upcoming events on your primary calendar."
+            }
+            if let connector, connector.isGmail, connector.mailReader != nil {
+                return connector.emailAccessDescription
+            }
             let text = "Lets this bot \(connector?.accessText ?? "read your \(note.name)"). Nothing is sent, changed or deleted."
             return text
         case .unavailable:
             if provider == .gpt {
-                return connector.map(CodexConnectors.statusText) ?? "GPT service connections currently support Gmail only."
+                return connector.map(CodexConnectors.statusText) ?? "GPT service connections support Gmail and Google Calendar."
             }
             return "Add it to your Claude account at claude.ai → Settings → Connectors, then press Refresh."
         default:

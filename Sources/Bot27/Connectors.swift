@@ -37,7 +37,11 @@ struct Connector: Identifiable, Codable, Equatable {
     }
 
     var allowedTools: [String] {
-        tools.filter { codexAppID == nil ? Self.access($0) != .write : CodexConnectors.allowedTools.contains(Self.shortName($0)) }
+        guard let codexAppID else { return tools.filter { Self.access($0) != .write } }
+        let calendar = codexAppID == CodexConnectors.calendarAppID
+        let prefix = calendar ? CodexConnectors.calendarPrefix : CodexConnectors.toolPrefix
+        let allowed = calendar ? CodexConnectors.calendarTools : CodexConnectors.allowedTools
+        return tools.filter { $0.hasPrefix(prefix) && allowed.contains(String($0.dropFirst(prefix.count))) }
     }
     var blockedTools: [String] { tools.filter { Self.access($0) == .write } }
     var canDraft: Bool { tools.contains { Self.access($0) == .draft } }
@@ -47,6 +51,7 @@ struct Connector: Identifiable, Codable, Equatable {
         let action = shortName(tool).replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ")
         let owner = tool.hasPrefix("mcp__\(ComputerMCP.server)__") ? "Computer"
             : (tool.hasPrefix(BrowserUse.prefix) || tool.hasPrefix(NativeBrowser.prefix)) ? "Browser"
+            : tool.hasPrefix(CodexConnectors.calendarPrefix) ? "Google Calendar"
             : tool.hasPrefix(CodexConnectors.toolPrefix) ? "Gmail"
             : connectors.first { tool.hasPrefix("mcp__\($0.id)__") }?.name
         return owner.map { "\($0) · \(action)" } ?? action
@@ -104,7 +109,7 @@ extension Connector {
     static func chatInstructions(bot: Bot, catalog: [Connector], provider: AppConfig.Provider) -> String {
         let canUseComputer = provider.canUseComputer
         let account = provider == .gpt ? "ChatGPT" : "Claude"
-        let setup = provider == .gpt ? "ChatGPT → Settings → Apps → Gmail" : "claude.ai → Settings → Connectors"
+        let setup = provider == .gpt ? "ChatGPT → Settings → Apps" : "claude.ai → Settings → Connectors"
         let catalog = catalog.filter { $0.provider == provider }
         let mine = catalog.filter { $0.isConnected && bot.connections?.contains($0.id) == true }
         let available = catalog.filter { c in c.isConnected && !mine.contains { $0.id == c.id } }
@@ -131,7 +136,7 @@ extension Connector {
         Access is read-only, plus email drafts. To drop a connection: {"connector": "Gmail", "action": "disconnect"}.
         """
         if provider == .gpt {
-            text += " Gmail, computer and browser use work with your current GPT model. Only Gmail is supported as a GPT service connection."
+            text += " Gmail, Google Calendar, computer and browser use work with your current GPT model."
         }
         return text
     }

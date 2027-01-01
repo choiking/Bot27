@@ -14,6 +14,8 @@ struct CodexCLI {
     /// Chrome control via the installed OpenAI cua_repl runtime, including its native window fallback.
     var browserUse = false
     var onBrowser: (() -> Void)? = nil
+    var disableWebSearch = false
+    var onToolEvent: ((String) -> Void)? = nil
 
     /// MCP tool events identify the server and tool separately.
     private static let browserServer = NativeBrowser.server
@@ -129,6 +131,7 @@ struct CodexCLI {
                 + CodexModels.arguments(model: config.gptModel, effort: config.gptReasoningEffort)
                 + disabledFeatures.flatMap { ["-c", "features.\($0)=false"] }
                 + CodexConnectors.arguments(for: connectors)
+                + (disableWebSearch ? ["-c", "web_search=\"disabled\""] : [])
                 + toolArgs
                 + conversation.images.map { "--image=" + ImageStore.url($0).path }
                 + ["-"]
@@ -180,6 +183,7 @@ struct CodexCLI {
                     var turnFailed = false
                     var turnCompleted = false
                     for try await line in stdout.fileHandleForReading.bytes.lines {
+                        onToolEvent?(line)
                         guard let event = try? JSONDecoder().decode(Event.self, from: Data(line.utf8)) else { continue }
                         if event.type == "item.started", event.item?.type == "mcp_tool_call",
                            let server = event.item?.server, let tool = event.item?.tool {

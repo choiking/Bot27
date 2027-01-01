@@ -69,7 +69,7 @@ struct SettingsView: View {
                 } header: {
                     Text("GPT")
                 } footer: {
-                    Text("Replies come from the Codex CLI on this Mac, using your ChatGPT login. Run `codex login` in Terminal once to sign in. For Gmail, connect it in ChatGPT using that same account, then refresh Connections in the bot's settings and turn Gmail on. GPT replies arrive whole rather than word by word.")
+                    Text("Replies come from the Codex CLI on this Mac, using your ChatGPT login. Run `codex login` in Terminal once to sign in. Connect Gmail or Google Calendar in ChatGPT using that same account, then enable each source in Edit Bot → Proactivity → Data sources. GPT replies arrive whole rather than word by word.")
                         .foregroundStyle(.secondary)
                 }
             }

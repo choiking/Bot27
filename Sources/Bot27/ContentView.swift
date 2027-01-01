@@ -174,76 +174,46 @@ struct BotRow: View {
     }
 }
 
-/// Per-bot, per-provider connection switches. Access is read-only, plus drafts.
+/// Chat connectors stay separate from sources that support background checks.
 struct ConnectionsPicker: View {
     @EnvironmentObject var store: ChatStore
     @Binding var bot: Bot
 
-    private func binding(_ id: String) -> Binding<Bool> {
-        Binding {
-            bot.connections?.contains(id) ?? false
-        } set: { on in
-            var ids = bot.connections ?? []
-            ids.removeAll { $0 == id }
-            if on { ids.append(id) }
-            bot.connections = ids.isEmpty ? nil : ids
-        }
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("Connections").font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.secondary)
-                Spacer()
-                Button { store.refreshConnectors() } label: {
-                    Image(systemName: "arrow.clockwise").font(.system(size: 11))
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(Theme.secondary)
-                .help("Refresh connectors")
-            }
-            if store.connectorCatalog(for: bot.modelChoice.provider).isEmpty {
-                Text("No connectors yet. Add Gmail, Notion and more at claude.ai → Settings → Connectors.")
-                    .font(.system(size: 12.5))
+        let items = store.connectorCatalog(for: bot.modelChoice.provider).filter {
+            !($0.isGmail || $0.isGoogleCalendar) || (bot.connections?.contains($0.id) == true && !bot.monitors($0))
+        }
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    FieldLabel("Chat connections")
+                    Spacer()
+                    Button { store.refreshConnectors() } label: {
+                        Image(systemName: "arrow.clockwise").font(.system(size: 11))
+                    }
+                    .buttonStyle(.plain)
                     .foregroundStyle(Theme.secondary)
-            } else {
+                    .help("Refresh connectors")
+                }
                 VStack(spacing: 0) {
-                    ForEach(store.connectorCatalog(for: bot.modelChoice.provider)) { connector in
-                        Toggle(isOn: binding(connector.id)) {
+                    ForEach(items) { connector in
+                        let enabled = bot.connections?.contains(connector.id) == true
+                        Toggle(isOn: Binding(get: { enabled }, set: { bot.setConnection(connector, enabled: $0) })) {
                             HStack {
                                 Text(connector.name).font(.system(size: 13))
                                 Spacer()
-                                if !connector.isConnected {
-                                    Text(connector.provider == .gpt
-                                         ? (connector.status == "checking" ? "Checking…" : "Unavailable")
-                                         : "Sign in at claude.ai")
-                                        .font(.system(size: 11.5)).foregroundStyle(Theme.secondary)
-                                } else if connector.canDraft {
-                                    Text("Read · drafts").font(.system(size: 11.5)).foregroundStyle(Theme.secondary)
-                                } else {
-                                    Text("Read only").font(.system(size: 11.5)).foregroundStyle(Theme.secondary)
-                                }
+                                Text(!connector.isConnected ? "Unavailable" : (connector.isGmail || connector.isGoogleCalendar) ? "Chat only" :
+                                     connector.canDraft ? "Read · drafts" : "Read only")
+                                    .font(.system(size: 11.5)).foregroundStyle(Theme.secondary)
                             }
                         }
                         .toggleStyle(.switch)
                         .controlSize(.mini)
-                        .disabled(!connector.isConnected)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
+                        .disabled(!enabled && !connector.isConnected)
+                        .padding(.vertical, 5)
                     }
                 }
-                .background(RoundedRectangle(cornerRadius: 10).fill(.white))
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.border))
-                if bot.modelChoice.provider == .gpt,
-                   let gmail = store.connectorCatalog(for: .gpt).first, !gmail.isConnected {
-                    Text(CodexConnectors.statusText(gmail))
-                        .font(.system(size: 11.5)).foregroundStyle(Theme.secondary)
-                    Link("Open Gmail in ChatGPT", destination: CodexConnectors.setupURL)
-                        .font(.system(size: 11.5))
-                }
-                Text("Bots can search and read. Nothing is sent, changed or deleted; emails become drafts.")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Theme.secondary)
+                .whiteField(padding: 8)
             }
         }
     }

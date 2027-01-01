@@ -50,7 +50,7 @@ enum ImageStore { static func url(_ name: String) -> URL { URL(fileURLWithPath: 
     static func main() async {
         let mode = ProcessInfo.processInfo.environment["BOT27_TEST_MODE"] ?? ""
         if mode.hasPrefix("discover_") {
-            let result = await CodexConnectors.discover(custom: CommandLine.arguments[1], timeout: 0.8)
+            let result = await CodexConnectors.discover(custom: CommandLine.arguments[1], timeout: 0.8).first { $0.id == CodexConnectors.gmailID }!
             print("DISCOVER: " + result.status + " " + result.allowedTools.map(Connector.shortName).sorted().joined(separator: ","))
             return
         }
@@ -175,19 +175,21 @@ if computer:
     args = next(arg.split("=", 1)[1] for arg in overrides if arg.startswith("mcp_servers.computer.args="))
     assert json.loads(args) == ["--computer-mcp"]
 if browser:
+    direct = mode == "both_tools"
     command = next(arg.split("=", 1)[1] for arg in overrides if arg.startswith("mcp_servers.cua_repl.command="))
-    assert json.loads(command) == os.environ["BOT27_TEST_NODE"]
+    assert json.loads(command) == os.environ["BOT27_TEST_REPL" if direct else "BOT27_TEST_NODE"]
     assert not any("claude-in-chrome" in arg or "claude_in_chrome" in arg for arg in overrides)
     browser_env = next(arg for arg in overrides if arg.startswith("mcp_servers.cua_repl.env="))
-    assert "CUA_REPL_NODE_REPL_PATH" in browser_env
+    assert ("NODE_REPL_NODE_PATH" if direct else "CUA_REPL_NODE_REPL_PATH") in browser_env
     assert "NODE_REPL_TRUSTED_SERVICES" in browser_env
     assert "startup_timeout_sec=120" in next(arg for arg in reversed(overrides) if arg.startswith("mcp_servers.cua_repl.startup_timeout_sec="))
     args = next(arg.split("=", 1)[1] for arg in overrides if arg.startswith("mcp_servers.cua_repl.args="))
-    assert json.loads(args) == [os.environ["BOT27_TEST_SCRIPT"]]
+    assert json.loads(args) == (["--require-browser-access"] if direct else [os.environ["BOT27_TEST_SCRIPT"]])
     allowed = json.loads(next(arg.split("=", 1)[1] for arg in overrides if arg.startswith("mcp_servers.cua_repl.enabled_tools=")))
     assert set(allowed) == {"js", "js_reset"}
     forwarded = json.loads(next(arg.split("=", 1)[1] for arg in overrides if arg.startswith("mcp_servers.cua_repl.env_vars=")))
-    assert forwarded == ["BROWSER_USE_ACCESS_PIPE_PATH"]
+    assert forwarded == (["BROWSER_USE_ACCESS_EXECUTOR_ID", "BROWSER_USE_ACCESS_PIPE_PATH",
+                          "BROWSER_USE_ACCESS_VERIFYING_IDENTITY"] if direct else ["BROWSER_USE_ACCESS_PIPE_PATH"])
 if computer or browser:
     assert "Use the enabled Bot27 computer or browser tools" in prompt
 if mode in ("cancel", "cancel_browser"):
@@ -259,6 +261,20 @@ with tempfile.TemporaryDirectory(prefix="bot27-codex-test-") as directory:
         'env_vars': ['BROWSER_USE_ACCESS_PIPE_PATH'],
         'env': {'CUA_REPL_NODE_REPL_PATH': str(node), 'NODE_REPL_TRUSTED_SERVICES': '{"sky":"@oai/sky/service"}'},
     }}}))
+    repl = runtime / 'node_repl'
+    repl.symlink_to(node)
+    direct_home = tmp / 'direct-home'
+    direct_plugin = direct_home / 'plugins/cache/openai-bundled/unified-computer-use/26.1218.102019'
+    direct_plugin.mkdir(parents=True)
+    direct_config = {
+        'command': str(repl), 'args': ['--require-browser-access'], 'enabled': True,
+        'enabled_tools': ['js', 'js_reset', 'turn_ended'], 'startup_timeout_sec': 120,
+        'env_vars': ['BROWSER_USE_ACCESS_EXECUTOR_ID', 'BROWSER_USE_ACCESS_PIPE_PATH',
+                     'BROWSER_USE_ACCESS_VERIFYING_IDENTITY'],
+        'env': {'NODE_REPL_NODE_PATH': str(node), 'NODE_REPL_TRUSTED_SERVICES': '{}'},
+    }
+    direct_manifest = direct_plugin / '.mcp.json'
+    direct_manifest.write_text(json.dumps({'mcpServers': {'cua_repl': direct_config}}))
     subprocess.run([
         "swiftc", "-parse-as-library", "-enable-bare-slash-regex", "-module-cache-path", str(tmp / "modules"),
         str(ROOT / "Sources/Bot27/CodexCLI.swift"),
@@ -301,9 +317,10 @@ with tempfile.TemporaryDirectory(prefix="bot27-codex-test-") as directory:
     }
     for mode, expected in cases.items():
         for marker in tmp.glob('started*'): marker.unlink()
+        home = {'missing_browser': tmp / 'missing', 'both_tools': direct_home}.get(mode, codex_home)
         result = subprocess.run([str(binary), str(child)], capture_output=True, text=True,
                                 timeout=15, env={**os.environ, "BOT27_TEST_MODE": mode,
-                                                 "CODEX_HOME": str(tmp / 'missing') if mode == 'missing_browser' else str(codex_home),
+                                                 "CODEX_HOME": str(home), "BOT27_TEST_REPL": str(repl),
                                                  "BOT27_TEST_NODE": str(node), "BOT27_TEST_SCRIPT": str(script),
                                                  "BOT27_TEST_STARTED": str(tmp / "started")})
         assert result.returncode == 0, (mode, result.returncode, result.stderr)
@@ -329,3 +346,10 @@ with tempfile.TemporaryDirectory(prefix="bot27-codex-test-") as directory:
                 os.kill(pid, 15)
                 raise AssertionError("Stop left the Codex process running")
         print(f"{mode}: PASS")
+    for change in [{'enabled': False}, {'enabled_tools': ['js_reset']}, {'args': []},
+                   {'env': {'NODE_REPL_NODE_PATH': str(runtime / 'missing')}}]:
+        direct_manifest.write_text(json.dumps({'mcpServers': {'cua_repl': {**direct_config, **change}}}))
+        result = subprocess.run([str(binary), str(child)], capture_output=True, text=True, timeout=15,
+                                env={**os.environ, "BOT27_TEST_MODE": "missing_browser", "CODEX_HOME": str(direct_home)})
+        assert cases['missing_browser'] in result.stdout, (change, result.stdout)
+    print('invalid_direct_browser: PASS')

@@ -42,8 +42,25 @@
 
 - **Computer use:** grant Bot27 Accessibility and Screen Recording permissions.
 - **GPT browser use:** install the ChatGPT desktop app and enable Computer Use there.
-- **GPT Gmail:** connect Gmail in ChatGPT with the same account as `codex login`, then turn it on in the bot's **Connections**.
+- **GPT data sources** — Connect Gmail or Google Calendar in ChatGPT with the same account as `codex login`, then turn it on under **Proactivity → Data sources**.
 - **Claude browser use:** install [Claude in Chrome](https://code.claude.com/docs/en/chrome#prerequisites) and sign in with your Claude Code account.
+
+## Google Calendar
+
+In **Edit Bot → Proactivity → Data sources**, enable **Google Calendar** independently of Gmail and save. Accepting a new calendar connection in chat also enables reminders. Existing chat-only connections stay chat-only until you switch them on here.
+
+While Bot27 is running, it checks your primary calendar between 08:00 and 22:00 local time. **Automatic** checks every 5 minutes. **Low**, **Balanced** and **High** look ahead 10, 30 and 60 minutes respectively, or at least until the next scheduled check. Reminders skip all-day, cancelled and declined events. A changed start time can trigger a fresh reminder. Checks are read-only and use no model turns.
+
+## Email
+
+Connect Gmail in Claude or ChatGPT. In **Edit Bot → Proactivity → Data sources**, turn on **Gmail** and save. The same connection lets the bot read mail, draft replies on request and flag important updates in the background. It cannot send mail. Accepting a new Gmail connection in chat enables the same features.
+
+- **Data check frequency** defaults to **Automatic**. With lightweight searches, the bot checks urgent replies every minute, other watched replies every 3 minutes and the inbox every 5 minutes. Pick a fixed interval to use it for both the inbox and replies. Minute options require lightweight search.
+- **Proactivity level** defaults to **Balanced** for important mail and deadlines. **Low** limits inbox alerts to urgent mail. **High** adds useful updates even when no reply is needed. Explicitly watched replies are included at every level.
+
+Tell the bot “I’m waiting for Alex’s quote.” Use **Stop** under its reply to end that follow-up. Automatic checks respect quiet hours and daily limits while the app is running. Background checks are read-only. Model reviews use your plan allowance.
+
+Each bot keeps its own level and check frequency. Turning Gmail off and saving disconnects it for that bot and provider and clears follow-ups and check state. Both preferences and past chat summaries are preserved. Older connections marked **Chat only** keep their existing access. Turn on Gmail under **Data sources** to include automatic updates.
 
 ## Build
 

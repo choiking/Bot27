@@ -31,6 +31,9 @@ struct ClaudeCLI {
     var browserUse = false
     /// Called when the bot starts using the browser.
     var onBrowser: (() -> Void)? = nil
+    /// For unattended runs, deny every permission outside the exact tool list.
+    var restrictedTools: Set<String>? = nil
+    var onToolEvent: ((String) -> Void)? = nil
 
     static let searchPaths = [
         "~/.bun/bin/claude",
@@ -121,9 +124,10 @@ struct ClaudeCLI {
                 do {
                     // A connector can fail to come up when the CLI starts; then the model would answer
                     // without it. Stop that attempt before it replies and start again.
-                    for attempt in 1...Self.maxAttempts {
+                    let attempts = restrictedTools == nil ? Self.maxAttempts : 1
+                    for attempt in 1...attempts {
                         let missing = try await run(path: path, messages: messages, running: running,
-                                                    retryIfMissing: attempt < Self.maxAttempts,
+                                                    retryIfMissing: attempt < attempts,
                                                     continuation: continuation)
                         if missing.isEmpty { break }
                         onActivity?("Connecting \(missing.joined(separator: ", "))…")
@@ -164,7 +168,7 @@ struct ClaudeCLI {
                     "--tools", "", "--setting-sources", "",
                     "--no-session-persistence"]
         var allowed: [String] = []
-        if computerUse, let exe = Bundle.main.executablePath {
+        if restrictedTools == nil, computerUse, let exe = Bundle.main.executablePath {
             let relay = ComputerRelay.shared
             let config = ["mcpServers": [ComputerMCP.server: [
                 "command": exe, "args": ["--computer-mcp"],
@@ -176,13 +180,21 @@ struct ClaudeCLI {
             }
         }
         var blockedBrowser: [String] = []
-        if browserUse {
+        if restrictedTools == nil, browserUse {
             // --chrome adds the extension's server even with --strict-mcp-config.
             args.append("--chrome")
             allowed += BrowserUse.allowedTools
             blockedBrowser = BrowserUse.blockedTools
         }
-        if connectors.isEmpty {
+        if let restrictedTools {
+            args += ["--permission-mode", "dontAsk", "--no-chrome"]
+            allowed = restrictedTools.sorted()
+            let blocked = allConnectors.flatMap { connector in
+                connectors.contains(where: { $0.id == connector.id })
+                    ? connector.tools.filter { !restrictedTools.contains($0) } : ["mcp__" + connector.id]
+            }
+            if !blocked.isEmpty { args += ["--disallowedTools", blocked.joined(separator: ",")] }
+        } else if connectors.isEmpty {
             args.append("--strict-mcp-config")
             if !blockedBrowser.isEmpty { args += ["--disallowedTools", blockedBrowser.joined(separator: ",")] }
         } else {
@@ -208,15 +220,29 @@ struct ClaudeCLI {
         let stdin = Pipe(), stdout = Pipe(), stderr = Pipe()
         process.standardInput = stdin
         process.standardOutput = stdout
-        process.standardError = stderr
+        if restrictedTools == nil { process.standardError = stderr }
+        else { process.standardError = FileHandle.nullDevice }
         running.process = process
 
+        try Task.checkCancellation()
         try process.run()
-        stdin.fileHandleForWriting.write(Self.inputLine(for: messages))
-        try stdin.fileHandleForWriting.close()
+        if Task.isCancelled { process.terminate(); throw CancellationError() }
+        // Stopping a background check can close the input pipe during launch.
+        let writer = stdin.fileHandleForWriting
+        do {
+            guard fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            try writer.write(contentsOf: Self.inputLine(for: messages))
+            try writer.close()
+        } catch {
+            if process.isRunning { process.terminate() }
+            throw error
+        }
 
         var gotText = false
         for try await line in stdout.fileHandleForReading.bytes.lines {
+            onToolEvent?(line)
             if !connectors.isEmpty, line.contains("\"subtype\":\"init\""),
                let initEvent = try? JSONDecoder().decode(InitEvent.self, from: Data(line.utf8)),
                initEvent.subtype == "init" {
@@ -256,6 +282,7 @@ struct ClaudeCLI {
             }
         }
         process.waitUntilExit()
+        if process.terminationStatus != 0 && restrictedTools != nil { throw ClaudeError.failed("") }
         if process.terminationStatus != 0 && !gotText {
             let err = String(data: stderr.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
             throw ClaudeError.failed(err.trimmingCharacters(in: .whitespacesAndNewlines))

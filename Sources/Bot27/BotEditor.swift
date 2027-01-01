@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct BotEditor: View {
-    enum Tab: String, CaseIterable { case profile = "Profile", tasks = "Tasks", routines = "Routines", memory = "Memory" }
+    enum Tab: String, CaseIterable { case profile = "Profile", proactivity = "Proactivity", tasks = "Tasks", routines = "Routines", memory = "Memory" }
 
     @EnvironmentObject var store: ChatStore
     @ObservedObject private var modelCatalog = ModelCatalog.shared
@@ -42,6 +42,7 @@ struct BotEditor: View {
                 Group {
                     switch tab {
                     case .profile: profile
+                    case .proactivity: ProactivityView(bot: $request.bot)
                     case .tasks: JobsList(bot: $request.bot, routines: false, run: run)
                     case .routines: JobsList(bot: $request.bot, routines: true, run: run)
                     case .memory: memoryTab
@@ -66,6 +67,10 @@ struct BotEditor: View {
                     .keyboardShortcut(.defaultAction)
                     .disabled(!canSave)
             }
+        }
+        .onChange(of: request.bot.modelChoice.provider) {
+            request.bot.configureMail(nil)
+            request.bot.calendarProgress = nil
         }
         .padding(24)
         .frame(width: 480)

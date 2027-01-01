@@ -15,6 +15,23 @@ enum NativeBrowser {
         let enabled: Bool?
         let enabled_tools: [String]?
         let startup_timeout_sec: Double?
+
+        var canLaunch: Bool {
+            let files = FileManager.default
+            guard enabled != false, enabled_tools?.contains("js") != false,
+                  files.isExecutableFile(atPath: command) else { return false }
+
+            // Newer ChatGPT releases launch node_repl directly instead of using the JS wrapper.
+            if URL(fileURLWithPath: command).lastPathComponent == "node_repl" {
+                guard args?.contains("--require-browser-access") == true,
+                      let node = env?["NODE_REPL_NODE_PATH"] else { return false }
+                return files.isExecutableFile(atPath: node)
+            }
+            guard let script = args?.first, script.hasSuffix("cua-repl.mjs"),
+                  files.fileExists(atPath: script),
+                  let nodeRepl = env?["CUA_REPL_NODE_REPL_PATH"] else { return false }
+            return files.isExecutableFile(atPath: nodeRepl)
+        }
     }
 
     struct Installation {
@@ -35,13 +52,7 @@ enum NativeBrowser {
             let manifest = folder.appendingPathComponent(".mcp.json")
             guard let data = try? Data(contentsOf: manifest),
                   let decoded = try? JSONDecoder().decode(Manifest.self, from: data),
-                  let config = decoded.mcpServers[server], config.enabled != false,
-                  FileManager.default.isExecutableFile(atPath: config.command),
-                  let script = config.args?.first, script.hasSuffix("cua-repl.mjs"),
-                  FileManager.default.fileExists(atPath: script),
-                  let nodeRepl = config.env?["CUA_REPL_NODE_REPL_PATH"],
-                  FileManager.default.isExecutableFile(atPath: nodeRepl),
-                  config.enabled_tools?.contains("js") != false else { continue }
+                  let config = decoded.mcpServers[server], config.canLaunch else { continue }
             return Installation(manifest: manifest, configuration: config)
         }
         return nil

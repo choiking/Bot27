@@ -42,8 +42,25 @@
 
 - **电脑操作**：授予 Bot27「辅助功能」和「屏幕录制」权限。
 - **GPT 浏览器操作**：安装 ChatGPT 桌面应用，并在其中开启 Computer Use。
-- **GPT Gmail**：在 ChatGPT 中用与 `codex login` 相同的账号连接 Gmail，再在 bot 的 **Connections** 中开启。
+- **GPT 数据源**：在 ChatGPT 中用与 `codex login` 相同的账号连接 Gmail 或 Google Calendar，再在 Bot 的 **Proactivity → Data sources** 中开启。
 - **Claude 浏览器操作**：安装 [Claude in Chrome](https://code.claude.com/docs/en/chrome#prerequisites)，并登录与 Claude Code 相同的账号。
+
+## Google 日历
+
+在 **Edit Bot → Proactivity → Data sources** 中打开 **Google Calendar** 并保存。它和 Gmail 可以分别开关。在聊天中同意新的日历连接也会开启提醒。原有的聊天连接仍然只供聊天使用，直到你在数据源中打开日历。
+
+Bot27 运行时会在当地时间 08:00–22:00 检查主日历。**Automatic** 默认每 5 分钟检查一次，**Low、Balanced、High** 分别查看未来 10、30、60 分钟的日程。如果选择的检查间隔更长，会至少查看到下一次检查。全天、已取消和已拒绝的日程会跳过。会议改期后可以按新时间再次提醒。后台检查只读，不调用模型。
+
+## 邮箱
+
+先在 Claude 或 ChatGPT 中连接 Gmail。在 **Edit Bot → Proactivity → Data sources** 打开 **Gmail** 并保存。这个 Bot 就能查阅邮件、按要求写草稿并主动提醒重要事项，无法发送邮件。在聊天中同意新的 Gmail 连接也会启用这些功能。
+
+- **Data check frequency（检查频率）**默认为自动。支持轻量查询时，紧急跟进每分钟查一次，普通跟进每 3 分钟查一次，收件箱每 5 分钟查一次。选择固定间隔后，收件箱和跟进使用相同频率。分钟级选项需要轻量查询支持。
+- **Proactivity level（主动程度）**默认选中 Balanced，提醒重要邮件和截止事项。Low 只提醒紧急邮件，High 还会提醒无需回复的有用进展。三档都会提醒你明确要求跟进的回复。
+
+直接告诉 Bot “我在等 Alex 回复报价邮件”即可跟进。在回复下方点击 **Stop** 可停止这条跟进。应用运行时，自动检查仍遵守静默时段和每日上限。后台检查只读，模型分析会使用订阅额度。
+
+主动程度和检查频率按 Bot 保存。关闭 Gmail 并保存会断开该 Bot 在当前服务商下的 Gmail 连接，清除跟进和检查状态，保留这两项偏好和聊天中的摘要。标注 **Chat only** 的旧连接仍只允许在聊天中使用。要启用主动提醒，请在 **Data sources** 中打开 Gmail。
 
 ## 构建
 

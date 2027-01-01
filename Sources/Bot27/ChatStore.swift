@@ -21,6 +21,8 @@ struct Message: Identifiable, Codable, Equatable {
     var memoryNotes: [MemoryNote]? = nil
     /// A small label instead of a bubble, e.g. "Gmail connected".
     var notice: String? = nil
+    var mailWatchID: UUID? = nil
+    var isSourceUpdate: Bool { role == .assistant && (notice == MailSettings.notice || notice == CalendarProgress.notice) }
 }
 
 struct JobNote: Codable, Equatable {
@@ -54,6 +56,95 @@ struct Bot: Identifiable, Codable, Equatable {
     /// Lets the bot use the user's Chrome via Claude in Chrome (Claude and GPT).
     var browserUse: Bool? = nil
     var jobs: [BotJob]? = nil
+    var proactivitySettings: ProactivitySettings? = nil
+    var mailSettings: MailSettings? = nil
+    var mailProgress: MailProgress? = nil
+    var calendarProgress: CalendarProgress? = nil
+
+    var activeCalendarID: String? {
+        let expected = modelChoice.provider == .gpt ? CodexConnectors.calendarID : CalendarReader.claudeID
+        guard calendarProgress?.connectorID == expected, connections?.contains(expected) == true else { return nil }
+        return expected
+    }
+
+    func monitors(_ source: Connector) -> Bool {
+        if source.isGoogleCalendar { return activeCalendarID == source.id }
+        return source.isGmail && mailSettings?.connectorID == source.id && connections?.contains(source.id) == true
+    }
+
+
+    /// Older bots stored these two preferences inside their Gmail configuration.
+    var preferences: ProactivitySettings {
+        get {
+            proactivitySettings ?? ProactivitySettings(level: mailSettings?.level ?? .balanced,
+                                                       frequency: mailSettings?.frequency ?? .auto)
+        }
+        set { proactivitySettings = newValue }
+    }
+
+    /// Project the shared preferences onto the Gmail plan without storing a second copy.
+    var activeMailSettings: MailSettings? {
+        guard var settings = mailSettings else { return nil }
+        settings.frequency = preferences.frequency
+        settings.proactivity = preferences.level
+        return settings
+    }
+
+    /// Only an explicit connection action can start monitoring. Opening an old
+    /// chat-only bot or saving unrelated profile edits must not expand its access.
+    mutating func setConnection(_ connector: Connector, enabled: Bool) {
+        guard connector.provider == modelChoice.provider, !enabled || connector.canEnable else { return }
+        var ids = (connections ?? []).filter { $0 != connector.id }
+        if enabled { ids.append(connector.id) }
+        connections = ids.isEmpty ? nil : ids
+        if connector.isGoogleCalendar {
+            if !enabled { calendarProgress = nil }
+            else if activeCalendarID == nil { calendarProgress = CalendarProgress(connectorID: connector.id) }
+            return
+        }
+        guard connector.isGmail else { return }
+        if !enabled {
+            configureMail(nil)
+        } else if mailSettings == nil, connector.mailReader != nil {
+            configureMail(MailSettings(connectorID: connector.id, quickChecks: connector.canProbeGmail))
+        }
+    }
+
+    var canWatchMail: Bool {
+        guard let settings = mailSettings, settings.replies else { return false }
+        return settings.watches.filter { mailProgress?.resolved.contains($0.key) != true }.count < 5
+    }
+
+    mutating func addMailWatch(_ text: String) -> UUID? {
+        guard canWatchMail, var settings = mailSettings else { return nil }
+        settings.watches.removeAll { mailProgress?.resolved.contains($0.key) == true }
+        guard settings.add(text) else { return nil }
+        configureMail(settings)
+        return settings.watches.last?.id
+    }
+
+    mutating func removeMailWatch(_ id: UUID) {
+        guard var settings = mailSettings else { return }
+        settings.watches.removeAll { $0.id == id }
+        configureMail(settings)
+    }
+
+    mutating func configureMail(_ settings: MailSettings?) {
+        if proactivitySettings == nil, let old = mailSettings ?? settings, old.frequency != nil || old.proactivity != nil {
+            proactivitySettings = ProactivitySettings(level: old.level, frequency: old.frequency ?? .auto)
+        }
+        guard var settings, connections?.contains(settings.connectorID) == true,
+              settings.connectorID == (modelChoice.provider == .gpt ? CodexConnectors.gmailID : ClaudeGmail.connectorID) else {
+            mailSettings = nil
+            mailProgress = nil
+            return
+        }
+        if mailProgress == nil || mailSettings?.connectorID != settings.connectorID { mailProgress = MailProgress() }
+        settings.frequency = nil
+        settings.proactivity = nil
+        mailProgress?.retain(settings)
+        mailSettings = settings
+    }
     /// Older messages folded into a summary, which the bot sees instead of them.
     var summary: String? = nil
     /// The last message the summary covers.
@@ -168,6 +259,14 @@ final class ChatStore: ObservableObject {
     /// Bots whose dreaming pass is running.
     private var dreaming: Set<UUID> = []
     private var scheduler: Timer?
+    private var calendarTask: Task<Void, Never>?
+    private var checkingCalendar: UUID?
+    private var lastCalendarBot: UUID?
+    private var checkingMail: UUID?
+    private var mailTask: Task<Void, Never>?
+    private var mailTimeout: Task<Void, Never>?
+    private var mailRun: UUID?
+    private var lastMailBot: UUID?
     private let fileURL: URL
     private static let saveQueue = DispatchQueue(label: "Bot27.save", qos: .utility)
     /// Per bot, a fingerprint of the messages last written to daily notes.
@@ -214,7 +313,6 @@ final class ChatStore: ObservableObject {
            let cached = try? JSONDecoder().decode([Connector].self, from: data) {
             connectors = cached.filter { $0.provider == .claude }
         }
-        connectors.append(CodexConnectors.gmail(status: "checking"))
         refreshConnectors()
         ModelCatalog.shared.refreshIfNeeded(force: true)
         ComputerRelay.shared.start()
@@ -241,11 +339,12 @@ final class ChatStore: ObservableObject {
         codexConnectorRefresh?.cancel()
         connectors.removeAll { $0.provider == .gpt }
         connectors.append(CodexConnectors.gmail(status: "checking"))
+        connectors.append(CodexConnectors.calendar(status: "checking"))
         codexConnectorRefresh = Task {
-            let gmail = await CodexConnectors.discover(custom: AppConfig.current.codexPath)
+            let apps = await CodexConnectors.discover(custom: AppConfig.current.codexPath)
             guard !Task.isCancelled else { return }
             connectors.removeAll { $0.provider == .gpt }
-            connectors.append(gmail)
+            connectors.append(contentsOf: apps)
         }
         Task {
             // Connectors can still be "pending" when the CLI starts; retry, then keep the
@@ -307,11 +406,22 @@ final class ChatStore: ObservableObject {
     }
 
     func commit(_ request: EditorRequest) {
+        var request = request
+        request.bot.configureMail(request.bot.mailSettings)
+        if request.bot.activeCalendarID == nil { request.bot.calendarProgress = nil }
         if request.isNew {
             MemoryStore.setUp(request.bot)
             bots.insert(request.bot, at: 0)
             select(request.bot.id)
         } else {
+            if let current = bots.first(where: { $0.id == request.bot.id }) {
+                if current.activeMailSettings != request.bot.activeMailSettings || current.modelChoice != request.bot.modelChoice {
+                    cancelMail(request.bot.id)
+                }
+                if current.activeCalendarID != request.bot.activeCalendarID || current.preferences != request.bot.preferences {
+                    cancelCalendar(request.bot.id)
+                }
+            }
             mutate(request.bot.id) {
                 $0.name = request.bot.name
                 $0.instructions = request.bot.instructions
@@ -320,7 +430,22 @@ final class ChatStore: ObservableObject {
                 $0.modelChoice = request.bot.modelChoice
                 $0.gptReasoningEffort = request.bot.gptReasoningEffort
                 $0.claudeReasoningEffort = request.bot.claudeReasoningEffort
+                // A reminder may have arrived while the editor was open.
+                if $0.calendarProgress?.connectorID != request.bot.activeCalendarID {
+                    $0.calendarProgress = request.bot.calendarProgress
+                } else if $0.preferences != request.bot.preferences {
+                    $0.calendarProgress?.lastCheck = nil
+                }
                 $0.connections = request.bot.connections
+                let wasFast = $0.activeMailSettings?.fast
+                $0.preferences = request.bot.preferences
+                $0.configureMail(request.bot.mailSettings)
+                if wasFast != $0.activeMailSettings?.fast {
+                    $0.mailProgress?.probeIDs = nil
+                    $0.mailProgress?.lastProbe = nil
+                    $0.mailProgress?.retryProbe = nil
+                    $0.mailProgress?.digestThrough = nil
+                }
                 $0.computerUse = request.bot.computerUse
                 $0.browserUse = request.bot.browserUse
                 // A job may have run while the editor was open; keep that run.
@@ -424,12 +549,16 @@ final class ChatStore: ObservableObject {
     private func applyActionBlocks(in botID: UUID) -> Bool {
         guard let bot = bots.first(where: { $0.id == botID }), let i = bot.messages.indices.last,
               bot.messages[i].role == .assistant else { return false }
-        let content = bot.messages[i].content
+        let source = bot.messages[..<i].last { $0.role == .user && $0.notice != RecallSpec.notice }
+        let watch = bot.mailSettings?.replies == true ? MailSettings.watch(in: bot.messages[i].content,
+            source: source?.notice == nil && source?.job == nil ? source?.content : nil)
+            : (cleaned: bot.messages[i].content, quote: nil)
+        let content = watch.cleaned
         let blocks = JobSpec.blocks(in: content)
         let connects = ConnectSpec.blocks(in: content)
         let memories = MemorySpec.blocks(in: content)
         let recalls = RecallSpec.blocks(in: content)
-        guard !blocks.isEmpty || !connects.isEmpty || !memories.isEmpty || !recalls.isEmpty else { return false }
+        guard content != bot.messages[i].content || !blocks.isEmpty || !connects.isEmpty || !memories.isEmpty || !recalls.isEmpty else { return false }
 
         // Routines run in sessions of their own and don't save notes. Search results aren't the user asking.
         let isRoutine = bot.messages[..<i].last(where: { $0.role == .user && $0.notice != RecallSpec.notice })?.job != nil
@@ -529,6 +658,12 @@ final class ChatStore: ObservableObject {
             $0.messages[i].connectNotes = connectNotes.isEmpty ? nil : connectNotes
             $0.messages[i].memoryNotes = memoryNotes.isEmpty ? nil : memoryNotes
             $0.connections = connections.isEmpty ? nil : connections
+            $0.configureMail($0.mailSettings)
+            if $0.activeCalendarID == nil { $0.calendarProgress = nil }
+            if results.isEmpty, let quote = watch.quote, let watchID = $0.addMailWatch(quote) {
+                $0.messages[i].mailWatchID = watchID
+                if cleaned.isEmpty { $0.messages[i].content = "Watching for a Gmail reply." }
+            }
             $0.computerUse = computerUse ? true : nil
             $0.browserUse = browserUse ? true : nil
             guard !results.isEmpty else { return }
@@ -539,6 +674,8 @@ final class ChatStore: ObservableObject {
                                            + "\n\n(These are search results from Bot27, not a message from the user. Now answer the user's last message.)",
                                        notice: RecallSpec.notice))
         }
+        if let settings = bot.mailSettings, !connections.contains(settings.connectorID) { cancelMail(botID) }
+        if let state = bot.calendarProgress, !connections.contains(state.connectorID) { cancelCalendar(botID) }
         return !results.isEmpty
     }
 
@@ -576,11 +713,9 @@ final class ChatStore: ObservableObject {
         }
         guard let selected = bots.first(where: { $0.id == botID }),
               let connector = connectorCatalog(for: selected.modelChoice.provider).first(where: { $0.id == connectorID }),
-              connector.isConnected else { return }
+              connector.canEnable else { return }
         mutate(botID) { bot in
-            if bot.connections?.contains(connectorID) != true {
-                bot.connections = (bot.connections ?? []) + [connectorID]
-            }
+            bot.setConnection(connector, enabled: true)
             // A previously unavailable request may have no ID, or an ID from the old provider.
             if let m = bot.messages.firstIndex(where: { $0.id == messageID }) {
                 bot.messages[m].connectNotes = bot.messages[m].connectNotes?.map { note in
@@ -654,10 +789,163 @@ final class ChatStore: ObservableObject {
                 runJob(bot: bot.id, job: job.id)
             }
         }
+        checkDueMail(now: now)
+        checkDueCalendar(now: now)
         // One bot dreams at a time.
         if Dreaming.enabled, dreaming.isEmpty,
            let bot = bots.first(where: { !streaming.contains($0.id) && Dreaming.due(last: $0.lastDream, now: now) }) {
             dream(bot.id)
+        }
+    }
+
+    // MARK: - Read-only calendar checks
+
+    private func cancelCalendar(_ id: UUID) {
+        guard checkingCalendar == id else { return }
+        calendarTask?.cancel()
+        calendarTask = nil
+        checkingCalendar = nil
+    }
+
+    private func checkDueCalendar(now: Date) {
+        guard calendarTask == nil else { return }
+        let start = bots.firstIndex { $0.id == lastCalendarBot }.map { $0 + 1 } ?? 0
+        for bot in bots[start...] + bots[..<start] where !streaming.contains(bot.id) {
+            guard let connectorID = bot.activeCalendarID, let progress = bot.calendarProgress,
+                  let plan = CalendarPlan(bot.preferences, progress: progress, now: now),
+                  let source = connectors.first(where: { $0.id == connectorID && $0.canReadCalendar }) else { continue }
+            let id = bot.id
+            lastCalendarBot = id
+            checkingCalendar = id
+            let config = AppConfig.current.with(bot.modelChoice)
+            calendarTask = Task { [weak self] in
+                let events = await CalendarReader.events(plan, source: source, config: config)
+                guard let self, !Task.isCancelled else { return }
+                self.calendarTask = nil
+                self.checkingCalendar = nil
+                let finished = Date()
+                guard !self.streaming.contains(id), (8..<22).contains(Calendar.current.component(.hour, from: finished)),
+                      let live = self.bots.first(where: { $0.id == id }), live.activeCalendarID == connectorID,
+                      live.preferences == bot.preferences, var state = live.calendarProgress,
+                      self.connectors.contains(where: { $0.id == connectorID && $0.canReadCalendar }) else { return }
+                guard let events else {
+                    self.mutate(id) { $0.calendarProgress?.retryAfter = finished.addingTimeInterval(300) }
+                    return
+                }
+                let message = state.reminders(events, now: finished, through: plan.through)
+                state.lastCheck = plan.now
+                self.mutate(id) { $0.calendarProgress = state }
+                if let message {
+                    self.postUpdate(message, notice: CalendarProgress.notice, bot: id)
+                    self.save()
+                }
+            }
+            break
+        }
+    }
+
+    // MARK: - Read-only Gmail checks
+
+    func mailReader(for bot: Bot) -> Connector? {
+        guard let settings = bot.mailSettings, bot.connections?.contains(settings.connectorID) == true
+        else { return nil }
+        return connectorCatalog(for: bot.modelChoice.provider).first { $0.id == settings.connectorID }?.mailReader
+    }
+
+    private func checkDueMail(now: Date) {
+        guard checkingMail == nil, streaming.isEmpty else { return }
+        // Round robin so a frequent watch cannot starve other bots.
+        let start = bots.firstIndex { $0.id == lastMailBot }.map { $0 + 1 } ?? 0
+        for bot in bots[start...] + bots[..<start] where bot.mailSettings != nil {
+            if checkMail(bot.id, now: now) {
+                lastMailBot = bot.id
+                break
+            }
+        }
+    }
+
+    private func checkMail(_ id: UUID, now: Date) -> Bool {
+        guard checkingMail == nil, !streaming.contains(id),
+              let bot = bots.first(where: { $0.id == id }), let settings = bot.activeMailSettings,
+              let reader = mailReader(for: bot) else { return false }
+        let progress = bot.mailProgress ?? MailProgress()
+        guard let plan = MailPlan(settings, progress, now: now),
+              !plan.probe || reader.canProbeGmail else { return false }
+        let run = UUID()
+        mailRun = run
+        checkingMail = id
+        let config = AppConfig.current.with(bot.modelChoice)
+        let catalog = connectorCatalog(for: config.provider)
+        let language = Locale.preferredLanguages.first ?? "en"
+        mailTask = Task { [weak self] in
+            let result = await MailRunner.check(plan: plan, progress: progress, config: config,
+                                                reader: reader, catalog: catalog, language: language)
+            guard !Task.isCancelled, let self, self.mailRun == run else { return }
+            self.finishMail(id, plan: plan, result: result)
+        }
+        mailTimeout = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(180)) } catch { return }
+            guard let self, self.mailRun == run else { return }
+            self.mailTask?.cancel()
+            self.finishMail(id, plan: plan, result: nil)
+        }
+        return true
+    }
+
+    func stopMailWatch(bot id: UUID, watch: UUID) {
+        cancelMail(id)
+        mutate(id) { $0.removeMailWatch(watch) }
+        save()
+    }
+
+    private func cancelMail(_ id: UUID) {
+        guard checkingMail == id else { return }
+        mailTask?.cancel()
+        resetMailRun()
+    }
+
+    private func resetMailRun() {
+        mailTimeout?.cancel()
+        mailTimeout = nil
+        mailTask = nil
+        mailRun = nil
+        checkingMail = nil
+    }
+
+    private func finishMail(_ id: UUID, plan: MailPlan, result: (MailProgress, String?)?) {
+        resetMailRun()
+        guard let bot = bots.first(where: { $0.id == id }), bot.activeMailSettings == plan.settings,
+              mailReader(for: bot) != nil, !streaming.contains(id) else { return }
+        guard let (progress, message) = result else {
+            var failed = bot.mailProgress ?? MailProgress()
+            failed.log(plan.start, count: nil, failure: .timeout)
+            mutate(id) { $0.mailProgress = failed }
+            save()
+            return
+        }
+        mutate(id) { $0.mailProgress = progress }
+        // No need to rewrite the entire chat archive every minute. On restart an earlier
+        // cursor just replays the overlap. Model reviews and errors are saved immediately.
+        if plan.probe, progress.retryProbe == nil, progress.history == bot.mailProgress?.history,
+           bot.mailProgress?.retryProbe == nil, bot.mailProgress?.lastProbe != nil { return }
+        if let message {
+            let nightReply = plan.probe && plan.watches.contains {
+                $0.overnight == true && progress.resolved.contains($0.key)
+            }
+            postUpdate(message, notice: MailSettings.notice, bot: id, overnight: nightReply)
+        }
+        save()
+    }
+
+    private func postUpdate(_ text: String, notice: String, bot id: UUID, overnight: Bool = false) {
+        mutate(id) {
+            $0.messages.append(Message(role: .assistant, content: text, notice: notice))
+            if selectedID != id { $0.unread = true }
+        }
+        moveToTop(id)
+        if overnight || (8..<22).contains(Calendar.current.component(.hour, from: Date())),
+           let latest = bots.first(where: { $0.id == id }) {
+            Notifier.shared.replied(bot: latest)
         }
     }
 
@@ -672,11 +960,19 @@ final class ChatStore: ObservableObject {
     }
 
     func setModel(_ id: UUID, _ choice: ModelChoice) {
-        mutate(id) { $0.modelChoice = choice }
+        cancelMail(id)
+        cancelCalendar(id)
+        mutate(id) {
+            $0.modelChoice = choice
+            $0.configureMail($0.mailSettings)
+            if $0.activeCalendarID == nil { $0.calendarProgress = nil }
+        }
         save()
     }
 
     func clear(_ id: UUID) {
+        cancelMail(id)
+        cancelCalendar(id)
         stop(id)
         deleteAttachments(of: id)
         mutate(id) {
@@ -688,6 +984,8 @@ final class ChatStore: ObservableObject {
     }
 
     func delete(_ id: UUID) {
+        cancelMail(id)
+        cancelCalendar(id)
         stop(id)
         deleteAttachments(of: id)
         MemoryStore.delete(id)
@@ -788,9 +1086,10 @@ final class ChatStore: ObservableObject {
     }
 
     func regenerate() {
-        guard let id = selectedID, !streaming.contains(id) else { return }
+        guard let id = selectedID, !streaming.contains(id), let last = selectedBot?.messages.last,
+              !last.isSourceUpdate else { return }
         mutate(id) { bot in
-            while bot.messages.last?.role == .assistant { bot.messages.removeLast() }
+            while bot.messages.last?.role == .assistant && bot.messages.last?.isSourceUpdate != true { bot.messages.removeLast() }
         }
         respond(in: id)
     }
@@ -816,9 +1115,11 @@ final class ChatStore: ObservableObject {
     /// Replies in a bot's chat. A routine run (`isolated`) sees only its own messages.
     private func respond(in id: UUID, isolated: Bool = false) {
         guard let bot = bots.first(where: { $0.id == id }) else { return }
+        cancelMail(id)
+        cancelCalendar(id)
         // Persist the user's message and daily notes even if the provider never replies.
         save()
-        let usable: (Message) -> Bool = { $0.isError != true && !($0.notice != nil && $0.content.isEmpty) }
+        let usable: (Message) -> Bool = { $0.isError != true && !$0.isSourceUpdate && !($0.notice != nil && $0.content.isEmpty) }
         let routineStart = max(0, bot.messages.lastIndex(where: { $0.job != nil }) ?? bot.messages.count - 1)
         let history = isolated ? Array(bot.messages[routineStart...]).filter(usable) : bot.recentMessages.filter(usable)
         let daily = DailyNotes.recent(for: id)
@@ -845,6 +1146,8 @@ final class ChatStore: ObservableObject {
         config.systemPrompt = [config.systemPrompt, "Your name is \(bot.name).", bot.instructions, connectionNote,
                                useComputer ? ComputerPermissions.botRules : "",
                                useBrowser ? (config.provider == .gpt ? NativeBrowser.botRules : BrowserUse.botRules) : "",
+                               !isolated && bot.canWatchMail
+                                   ? MailSettings.instructions : "",
                                connectHint, BotJob.chatInstructions(existing: bot.jobList),
                                MemoryPrompt.chatInstructions(bot: id, main: !isolated),
                                daily.isEmpty ? "" : "Recent daily notes (dated chat logs; may overlap this conversation):\n" + daily,
@@ -945,7 +1248,7 @@ final class ChatStore: ObservableObject {
     /// to memory. Runs in the background; until it's done the bot just sees more messages.
     private func compactIfNeeded(_ id: UUID) {
         guard !compacting.contains(id), let bot = bots.first(where: { $0.id == id }) else { return }
-        let recent = bot.recentMessages.filter { $0.isError != true }
+        let recent = bot.recentMessages.filter { $0.isError != true && !$0.isSourceUpdate }
         guard let cut = Compaction.cut(recent) else { return }
         let older = Array(recent[..<cut])
         guard let through = older.last?.id else { return }

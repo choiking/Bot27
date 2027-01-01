@@ -17,6 +17,7 @@ struct AppConfig {
     enum Provider: String { case claude, gpt, xai; var canUseComputer: Bool { self != .xai } }
     var codexPath: String
     var gptModel = "gpt-6-astra"
+    var gptReasoningEffort: String? = nil
     var systemPrompt = NativeBrowser.botRules
 }
 struct Message {}
@@ -62,7 +63,7 @@ with tempfile.TemporaryDirectory(prefix='bot27-native-browser-') as directory:
     harness.write_text(HARNESS)
     subprocess.run([
         'swiftc', '-parse-as-library', '-enable-bare-slash-regex', '-module-cache-path', str(tmp / 'modules'),
-        *[str(ROOT / 'Sources/Bot27' / name) for name in ['NativeBrowser.swift', 'CodexCLI.swift', 'CLIEnvironment.swift', 'CodexConnectors.swift', 'Connectors.swift']],
+        *[str(ROOT / 'Sources/Bot27' / name) for name in ['NativeBrowser.swift', 'CodexModels.swift', 'CodexCLI.swift', 'CLIEnvironment.swift', 'CodexConnectors.swift', 'Connectors.swift']],
         str(harness), '-o', str(binary),
     ], check=True)
     # Simulate a GUI launch, without inheriting the parent Codex session's runtime
