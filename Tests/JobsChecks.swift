@@ -18,7 +18,49 @@ import Foundation
         return (try? JSONDecoder().decode(JobSpec.self, from: data))?.makeJob(now: now)
     }
 
+    static func taskReports() throws {
+        var text = """
+        详细结果
+
+        ```bot27-task
+        {"status":"completed","summary":"**已核实** 5 个岗位，  [详情](https://example.com)"}
+        ```
+        """
+        let result = TaskReport.extract(from: &text)
+        precondition(text == "详细结果")
+        precondition(result == TaskReport(status: .completed, summary: "已核实 5 个岗位， 详情"))
+        for footer in ["{", "bad JSON\n```", "{\"status\":\"running\",\"summary\":\"x\"}\n```"] {
+            var partial = "Keep this\n```bot27-task\n" + footer
+            precondition(TaskReport.extract(from: &partial) == nil && partial == "Keep this")
+        }
+        var normal = "A normal reply\n```swift\nprint(42)\n```"
+        precondition(TaskReport.extract(from: &normal) == nil && normal.contains("print(42)"))
+        precondition(TaskReport.brief(String(repeating: "例", count: 200)).count == 160)
+
+        let start = Date()
+        var live = spec(["schedule": "manual", "summary": "Check new messages"], now: start)!
+        precondition(live.canRun && live.runPrompt == live.prompt)
+        precondition(live.taskReport == TaskReport(status: .inProgress, summary: "Check new messages"))
+        live.lastRun = start
+        live.taskReport = TaskReport(status: .needsAttention, summary: "备份已完成，恢复前需要确认目标环境。")
+        precondition(live.runPrompt.contains(live.prompt) && live.runPrompt.contains("备份已完成，恢复前需要确认目标环境。"))
+        live.taskReport = TaskReport(status: .running, summary: "Running…")
+        var draft = live
+        draft.title = "Renamed"
+        live.taskReport = result
+        precondition(live.runPrompt == live.prompt)
+        let merged = draft.mergingRun(from: live)
+        precondition(merged.title == draft.title && merged.taskReport == result)
+        let restored = try JSONDecoder().decode(BotJob.self, from: JSONEncoder().encode(merged))
+        precondition(restored == merged && !restored.isDue(at: start))
+        draft.prompt = "A different task"
+        let edited = draft.mergingRun(from: live)
+        precondition(edited.taskReport == nil && edited.lastRun == nil)
+        print("PASS: task summaries, malformed and interrupted replies, editor merges and persistence")
+    }
+
     static func main() throws {
+        try taskReports()
         let created = date("2026-11-15 09:59:00")
         let fields: [String: Any] = ["schedule": "interval", "intervalMinutes": 10,
                                    "windowStart": "10:00", "windowEnd": "02:00", "timeZone": "Asia/Shanghai"]

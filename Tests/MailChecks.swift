@@ -123,6 +123,7 @@ import Foundation
         precondition(MailPlan(prefs, old, now: hour(3), manual: true, calendar: calendar) != nil)
         precondition(MailPlan.next(prefs, old, now: hour(22), calendar: calendar) == hour(32))
         let first = MailPlan(prefs, old, now: hour(9), calendar: calendar)!
+        try checkTaskTracking(plan: first)
         let empty = #"{"checked":["inbox"],"items":[]}"#
         let ok = first.applying(empty, evidence: [], to: old)!
         precondition(ok.1 == nil && ok.0.inboxThrough == hour(9))
@@ -382,7 +383,7 @@ import Foundation
         precondition(plan.probe && gmail.canProbeGmail && !MailSettings(connectorID: "other", quickChecks: true).fast)
         precondition(!MailPlan(settings, original, now: now, manual: true, calendar: calendar)!.probe)
         precondition(plan.screened([:], progress: original) == nil)
-        func run(_ plan: MailPlan, _ old: MailProgress) async -> (MailProgress, String?)? {
+        func run(_ plan: MailPlan, _ old: MailProgress) async -> MailResult? {
             await MailRunner.check(plan: plan, progress: old, config: config,
                                    reader: gmail, catalog: [gmail, other], language: "en")
         }

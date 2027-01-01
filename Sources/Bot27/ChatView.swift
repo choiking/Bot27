@@ -26,7 +26,7 @@ struct ChatView: View {
                         .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
-                    .help("Edit Bot")
+                    .help("Tasks, routines & settings")
                     .padding(.top, 12)
                 }
                 Composer()

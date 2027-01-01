@@ -12,6 +12,7 @@ struct Message: Identifiable, Codable, Equatable {
     var documents: [DocumentAttachment]? = nil
     /// Set when a task or routine sent this message; shown as a small label instead of a bubble.
     var job: String? = nil
+    var jobID: UUID? = nil
     var jobIsRoutine: Bool? = nil
     /// Jobs this reply set up or removed, shown as cards under it.
     var jobNotes: [JobNote]? = nil
@@ -218,7 +219,19 @@ struct EditorRequest: Identifiable {
     let id = UUID()
     var bot: Bot
     var isNew: Bool
-    var tab: BotEditor.Tab = .profile
+    var tab: BotEditor.Tab = .tasks
+    var originalJobs = Set<UUID>()
+
+    func mergedJobs(_ live: [BotJob]) -> [BotJob] {
+        let draft = bot.jobList
+        let edited = draft.compactMap { job -> BotJob? in
+            let current = live.first { $0.id == job.id }
+            if current == nil && originalJobs.contains(job.id) { return nil }
+            return job.mergingRun(from: current)
+        }
+        let known = originalJobs.union(draft.map(\.id))
+        return edited + live.filter { !known.contains($0.id) }
+    }
 }
 
 @MainActor
@@ -253,7 +266,7 @@ final class ChatStore: ObservableObject {
 
     private var tasks: [UUID: Task<Void, Never>] = [:]
     /// Jobs started while their bot was busy; they run once it's free.
-    private var queuedJobs: [(bot: UUID, job: UUID)] = []
+    @Published private var queuedJobs: [(bot: UUID, job: UUID)] = []
     /// Bots whose older messages are being folded into their summary.
     private var compacting: Set<UUID> = []
     /// Bots whose dreaming pass is running.
@@ -289,7 +302,8 @@ final class ChatStore: ObservableObject {
         for i in bots.indices {
             let jobs = bots[i].jobList
             for m in bots[i].messages.indices {
-                if let title = bots[i].messages[m].job, let job = jobs.first(where: { $0.title == title }) {
+                if bots[i].messages[m].jobID == nil, let title = bots[i].messages[m].job,
+                   let job = jobs.first(where: { $0.title == title }) {
                     bots[i].messages[m].jobIsRoutine = job.isRoutine
                 }
                 bots[i].messages[m].jobNotes = bots[i].messages[m].jobNotes?.map { note in
@@ -298,6 +312,7 @@ final class ChatStore: ObservableObject {
                     return note
                 }
             }
+            bots[i].restoreTaskReports()
         }
         for bot in bots { MemoryStore.setUp(bot) }
         archiveDailyNotes()
@@ -397,12 +412,12 @@ final class ChatStore: ObservableObject {
         bot.modelChoice = .defaultChoice
         bot.gptReasoningEffort = AppConfig.current.gptReasoningEffort
         bot.claudeReasoningEffort = AppConfig.current.claudeReasoningEffort
-        editor = EditorRequest(bot: bot, isNew: true)
+        editor = EditorRequest(bot: bot, isNew: true, tab: .settings)
     }
 
-    func edit(_ id: UUID, tab: BotEditor.Tab = .profile) {
+    func edit(_ id: UUID, tab: BotEditor.Tab = .tasks) {
         guard let bot = bots.first(where: { $0.id == id }) else { return }
-        editor = EditorRequest(bot: bot, isNew: false, tab: tab)
+        editor = EditorRequest(bot: bot, isNew: false, tab: tab, originalJobs: Set(bot.jobList.map(\.id)))
     }
 
     func commit(_ request: EditorRequest) {
@@ -415,7 +430,8 @@ final class ChatStore: ObservableObject {
             select(request.bot.id)
         } else {
             if let current = bots.first(where: { $0.id == request.bot.id }) {
-                if current.activeMailSettings != request.bot.activeMailSettings || current.modelChoice != request.bot.modelChoice {
+                if current.activeMailSettings != request.bot.activeMailSettings || current.modelChoice != request.bot.modelChoice
+                    || current.preferences.tracksTasks != request.bot.preferences.tracksTasks {
                     cancelMail(request.bot.id)
                 }
                 if current.activeCalendarID != request.bot.activeCalendarID || current.preferences != request.bot.preferences {
@@ -450,13 +466,7 @@ final class ChatStore: ObservableObject {
                 $0.browserUse = request.bot.browserUse
                 // A job may have run while the editor was open; keep that run.
                 let live = $0.jobList
-                $0.jobList = request.bot.jobList.map { job in
-                    guard let current = live.first(where: { $0.id == job.id }),
-                          let ran = current.lastRun, ran > (job.lastRun ?? .distantPast) else { return job }
-                    var merged = job
-                    merged.lastRun = ran
-                    return merged
-                }
+                $0.jobList = request.mergedJobs(live)
             }
         }
         save()
@@ -469,22 +479,28 @@ final class ChatStore: ObservableObject {
 
     // MARK: - Tasks & routines
 
+    func isQueued(bot: UUID, job: UUID) -> Bool {
+        queuedJobs.contains { $0.bot == bot && $0.job == job }
+    }
+
     /// Runs a job now: posts its prompt into the bot's chat and replies to it.
     func runJob(bot botID: UUID, job jobID: UUID) {
         guard let bot = bots.first(where: { $0.id == botID }),
-              let job = bot.jobList.first(where: { $0.id == jobID }) else { return }
+              let job = bot.jobList.first(where: { $0.id == jobID }), job.canRun else { return }
         if streaming.contains(botID) {
-            if !queuedJobs.contains(where: { $0.bot == botID && $0.job == jobID }) { queuedJobs.append((botID, jobID)) }
+            if !isQueued(bot: botID, job: jobID) { queuedJobs.append((botID, jobID)) }
             return
         }
         mutate(botID) { bot in
             guard let i = bot.jobList.firstIndex(where: { $0.id == jobID }) else { return }
-            bot.jobList[i].lastRun = Date()
-            bot.messages.append(Message(role: .user, content: job.prompt, job: job.title,
-                                        jobIsRoutine: job.isRoutine))
+            let current = bot.jobList[i]
+            let start = Message(role: .user, content: current.runPrompt, job: current.title, jobID: current.id,
+                                jobIsRoutine: current.isRoutine)
+            bot.jobList[i].lastRun = start.date
+            bot.messages.append(start)
         }
-        // Each run is its own session: the bot sees only the job's prompt, not the chat.
-        respond(in: botID, isolated: true)
+        // Scheduled routines stay isolated from chat history; ▶ task runs can see the conversation.
+        respond(in: botID, isolated: job.isRoutine)
     }
 
     /// Runs the dreaming pass for a bot in the background: lasting notes from its recent daily notes go
@@ -550,9 +566,11 @@ final class ChatStore: ObservableObject {
         guard let bot = bots.first(where: { $0.id == botID }), let i = bot.messages.indices.last,
               bot.messages[i].role == .assistant else { return false }
         let source = bot.messages[..<i].last { $0.role == .user && $0.notice != RecallSpec.notice }
-        let watch = bot.mailSettings?.replies == true ? MailSettings.watch(in: bot.messages[i].content,
+        var body = bot.messages[i].content
+        let changes = TaskChange.extract(from: &body)
+        let watch = bot.mailSettings?.replies == true ? MailSettings.watch(in: body,
             source: source?.notice == nil && source?.job == nil ? source?.content : nil)
-            : (cleaned: bot.messages[i].content, quote: nil)
+            : (cleaned: body, quote: nil)
         let content = watch.cleaned
         let blocks = JobSpec.blocks(in: content)
         let connects = ConnectSpec.blocks(in: content)
@@ -653,6 +671,9 @@ final class ChatStore: ObservableObject {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         mutate(botID) {
             $0.jobList = jobs
+            if results.isEmpty, let source, !changes.isEmpty, bot.messages[i].isError != true {
+                notes += $0.trackConversation(changes, source: source)
+            }
             $0.messages[i].content = cleaned
             $0.messages[i].jobNotes = notes.isEmpty ? nil : notes
             $0.messages[i].connectNotes = connectNotes.isEmpty ? nil : connectNotes
@@ -869,8 +890,11 @@ final class ChatStore: ObservableObject {
               let bot = bots.first(where: { $0.id == id }), let settings = bot.activeMailSettings,
               let reader = mailReader(for: bot) else { return false }
         let progress = bot.mailProgress ?? MailProgress()
-        guard let plan = MailPlan(settings, progress, now: now),
+        guard var plan = MailPlan(settings, progress, now: now),
               !plan.probe || reader.canProbeGmail else { return false }
+        if bot.preferences.tracksTasks {
+            plan.taskContext = TaskChange.context(bot.jobList, mail: true)
+        }
         let run = UUID()
         mailRun = run
         checkingMail = id
@@ -912,18 +936,28 @@ final class ChatStore: ObservableObject {
         checkingMail = nil
     }
 
-    private func finishMail(_ id: UUID, plan: MailPlan, result: (MailProgress, String?)?) {
+    private func finishMail(_ id: UUID, plan: MailPlan, result: MailResult?) {
         resetMailRun()
         guard let bot = bots.first(where: { $0.id == id }), bot.activeMailSettings == plan.settings,
               mailReader(for: bot) != nil, !streaming.contains(id) else { return }
-        guard let (progress, message) = result else {
+        guard let (progress, message, changes) = result else {
             var failed = bot.mailProgress ?? MailProgress()
             failed.log(plan.start, count: nil, failure: .timeout)
             mutate(id) { $0.mailProgress = failed }
             save()
             return
         }
-        mutate(id) { $0.mailProgress = progress }
+        var notes: [JobNote] = []
+        mutate(id) { bot in
+            bot.mailProgress = progress
+            guard bot.preferences.tracksTasks else { return }
+            for change in changes {
+                if let note = change.task.apply(to: &bot.jobList, source: .gmail, messageID: change.messageID,
+                                                threadID: change.threadID, at: plan.start) {
+                    notes.append(note)
+                }
+            }
+        }
         // No need to rewrite the entire chat archive every minute. On restart an earlier
         // cursor just replays the overlap. Model reviews and errors are saved immediately.
         if plan.probe, progress.retryProbe == nil, progress.history == bot.mailProgress?.history,
@@ -932,14 +966,16 @@ final class ChatStore: ObservableObject {
             let nightReply = plan.probe && plan.watches.contains {
                 $0.overnight == true && progress.resolved.contains($0.key)
             }
-            postUpdate(message, notice: MailSettings.notice, bot: id, overnight: nightReply)
+            postUpdate(message, notice: MailSettings.notice, bot: id, overnight: nightReply, notes: notes)
         }
         save()
     }
 
-    private func postUpdate(_ text: String, notice: String, bot id: UUID, overnight: Bool = false) {
+    private func postUpdate(_ text: String, notice: String, bot id: UUID, overnight: Bool = false,
+                            notes: [JobNote] = []) {
         mutate(id) {
-            $0.messages.append(Message(role: .assistant, content: text, notice: notice))
+            $0.messages.append(Message(role: .assistant, content: text,
+                                       jobNotes: notes.isEmpty ? nil : notes, notice: notice))
             if selectedID != id { $0.unread = true }
         }
         moveToTop(id)
@@ -1105,6 +1141,13 @@ final class ChatStore: ObservableObject {
         computerRuns.remove(id)
         updateComputerBar()
         mutate(id) { bot in
+            if let i = bot.messages.indices.last, bot.messages[i].role == .assistant {
+                _ = TaskChange.extract(from: &bot.messages[i].content)
+            }
+            if bot.currentTaskIndex != nil, let i = bot.messages.indices.last, bot.messages[i].role == .assistant {
+                _ = TaskReport.extract(from: &bot.messages[i].content)
+                bot.updateCurrentTask(TaskReport(status: .needsAttention, summary: "Run stopped"))
+            }
             if let last = bot.messages.last, last.role == .assistant, last.content.isEmpty {
                 bot.messages.removeLast()
             }
@@ -1117,6 +1160,11 @@ final class ChatStore: ObservableObject {
         guard let bot = bots.first(where: { $0.id == id }) else { return }
         cancelMail(id)
         cancelCalendar(id)
+        let isTask = bot.currentTaskIndex != nil
+        let isTrackedTask = bot.currentTaskIndex.map { bot.jobList[$0].tracking != nil } ?? false
+        if isTask {
+            mutate(id) { $0.markCurrentTaskRunning() }
+        }
         // Persist the user's message and daily notes even if the provider never replies.
         save()
         let usable: (Message) -> Bool = { $0.isError != true && !$0.isSourceUpdate && !($0.notice != nil && $0.content.isEmpty) }
@@ -1146,7 +1194,7 @@ final class ChatStore: ObservableObject {
         config.systemPrompt = [config.systemPrompt, "Your name is \(bot.name).", bot.instructions, connectionNote,
                                useComputer ? ComputerPermissions.botRules : "",
                                useBrowser ? (config.provider == .gpt ? NativeBrowser.botRules : BrowserUse.botRules) : "",
-                               !isolated && bot.canWatchMail
+                               !isolated && !isTask && bot.canWatchMail
                                    ? MailSettings.instructions : "",
                                connectHint, BotJob.chatInstructions(existing: bot.jobList),
                                MemoryPrompt.chatInstructions(bot: id, main: !isolated),
@@ -1154,6 +1202,9 @@ final class ChatStore: ObservableObject {
                                !isolated && bot.hasSummary ?"Older messages in this chat, summarized (the recent ones follow in full):\n"
                                    + (bot.summary ?? "") : "",
                                AppConfig.optionsHint,
+                               !isolated && !isTask && bot.preferences.tracksTasks
+                                   ? TaskChange.chatInstructions(bot.jobList) : "",
+                               isTask ? TaskReport.instructions : "",
                                // Last, so the rest of the prompt stays the same from one message to the next.
                                BotJob.clock()]
             .filter { !$0.isEmpty }
@@ -1161,6 +1212,7 @@ final class ChatStore: ObservableObject {
         streaming.insert(id)
         if useComputer { computerRuns.insert(id) }
         tasks[id] = Task { [weak self] in
+            var failure: String?
             do {
                 try Task.checkCancellation()
                 let replies: AsyncThrowingStream<String, Error>
@@ -1193,15 +1245,25 @@ final class ChatStore: ObservableObject {
                                        onBrowser: onBrowser).stream(history)
                 }
                 for try await delta in replies {
+                    try Task.checkCancellation()
                     self?.mutate(id) { bot in
                         guard !bot.messages.isEmpty else { return }
                         bot.messages[bot.messages.count - 1].content += delta
                     }
                 }
             } catch {
-                if !Task.isCancelled { self?.finishLast(in: id, error: error.localizedDescription) }
+                failure = error.localizedDescription
             }
             guard let self, !Task.isCancelled else { return }
+            var report: TaskReport?
+            if isTask || failure != nil {
+                self.mutate(id) { bot in
+                    guard let i = bot.messages.indices.last, bot.messages[i].role == .assistant else { return }
+                    if failure != nil { _ = TaskChange.extract(from: &bot.messages[i].content) }
+                    if isTask { report = TaskReport.extract(from: &bot.messages[i].content) }
+                }
+            }
+            if let failure { self.finishLast(in: id, error: failure) }
             self.tasks[id] = nil
             self.streaming.remove(id)
             self.activity[id] = nil
@@ -1217,6 +1279,9 @@ final class ChatStore: ObservableObject {
             }
             var silent = false
             self.mutate(id) { bot in
+                if isTask {
+                    bot.updateCurrentTask(.outcome(for: bot.messages.last, report: report, tracked: isTrackedTask))
+                }
                 // Remove an empty reply placeholder without notifying. Keep errors
                 // and action cards even when they have no accompanying text.
                 if let last = bot.messages.last, last.role == .assistant,

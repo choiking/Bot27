@@ -42,18 +42,24 @@
 
 - **电脑操作**：授予 Bot27「辅助功能」和「屏幕录制」权限。
 - **GPT 浏览器操作**：安装 ChatGPT 桌面应用，并在其中开启 Computer Use。
-- **GPT 数据源**：在 ChatGPT 中用与 `codex login` 相同的账号连接 Gmail 或 Google Calendar，再在 Bot 的 **Proactivity → Data sources** 中开启。
+- **GPT 数据源**：在 ChatGPT 中用与 `codex login` 相同的账号连接 Gmail 或 Google Calendar，再在 Bot 的 **Settings → Proactivity → Data sources** 中开启。
 - **Claude 浏览器操作**：安装 [Claude in Chrome](https://code.claude.com/docs/en/chrome#prerequisites)，并登录与 Claude Code 相同的账号。
+
+## 自动跟踪待办
+
+每个 Bot 默认开启 **Settings → Proactivity → Automatically track tasks**。在新对话中提到“周五前要交报销单”，Bot 可以在 **Tasks** 创建待办。之后说“已经交了”，或已启用的 Gmail 检查收到对应的完成确认，Bot 可以更新原条目并归入 **Completed**。只完成部分步骤时，摘要会显示剩余事项。识别由当前模型在回复和邮件检查时完成，不额外发起模型请求，也不批量扫描旧聊天。
+
+点击任务可修改标题、进度、状态或可选的运行说明，也可以重新打开或删除条目。自动识别的任务不会在后台定时自动执行，点击右侧 ▶ 即可让 Bot 在聊天中主动核实进展或继续推进；定时任务仍按原方式运行。关闭自动跟踪会保留已有条目。邮件识别仅适用于已在 **Data sources** 中开启 Gmail 的 Bot，沿用原来的检查时段和频率。
 
 ## Google 日历
 
-在 **Edit Bot → Proactivity → Data sources** 中打开 **Google Calendar** 并保存。它和 Gmail 可以分别开关。在聊天中同意新的日历连接也会开启提醒。原有的聊天连接仍然只供聊天使用，直到你在数据源中打开日历。
+在 **Settings → Proactivity → Data sources** 中打开 **Google Calendar** 并保存。它和 Gmail 可以分别开关。在聊天中同意新的日历连接也会开启提醒。原有的聊天连接仍然只供聊天使用，直到你在数据源中打开日历。
 
 Bot27 运行时会在当地时间 08:00–22:00 检查主日历。**Automatic** 默认每 5 分钟检查一次，**Low、Balanced、High** 分别查看未来 10、30、60 分钟的日程。如果选择的检查间隔更长，会至少查看到下一次检查。全天、已取消和已拒绝的日程会跳过。会议改期后可以按新时间再次提醒。后台检查只读，不调用模型。
 
 ## 邮箱
 
-先在 Claude 或 ChatGPT 中连接 Gmail。在 **Edit Bot → Proactivity → Data sources** 打开 **Gmail** 并保存。这个 Bot 就能查阅邮件、按要求写草稿并主动提醒重要事项，无法发送邮件。在聊天中同意新的 Gmail 连接也会启用这些功能。
+先在 Claude 或 ChatGPT 中连接 Gmail。在 **Settings → Proactivity → Data sources** 打开 **Gmail** 并保存。这个 Bot 就能查阅邮件、按要求写草稿并主动提醒重要事项，无法发送邮件。在聊天中同意新的 Gmail 连接也会启用这些功能。
 
 - **Data check frequency（检查频率）**默认为自动。支持轻量查询时，紧急跟进每分钟查一次，普通跟进每 3 分钟查一次，收件箱每 5 分钟查一次。选择固定间隔后，收件箱和跟进使用相同频率。分钟级选项需要轻量查询支持。
 - **Proactivity level（主动程度）**默认选中 Balanced，提醒重要邮件和截止事项。Low 只提醒紧急邮件，High 还会提醒无需回复的有用进展。三档都会提醒你明确要求跟进的回复。

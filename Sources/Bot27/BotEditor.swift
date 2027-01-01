@@ -1,13 +1,15 @@
 import SwiftUI
 
 struct BotEditor: View {
-    enum Tab: String, CaseIterable { case profile = "Profile", proactivity = "Proactivity", tasks = "Tasks", routines = "Routines", memory = "Memory" }
+    enum Tab: String, CaseIterable { case tasks = "Tasks", routines = "Routines", settings = "Settings" }
+    enum SettingsSection: String, CaseIterable { case profile = "Profile", proactivity = "Proactivity", memory = "Memory" }
 
     @EnvironmentObject var store: ChatStore
     @ObservedObject private var modelCatalog = ModelCatalog.shared
     @Environment(\.dismiss) private var dismiss
     @State var request: EditorRequest
     @State private var tab: Tab
+    @State private var settingsSection = SettingsSection.profile
     /// The notes files as opened; shown read-only.
     private let files: [MemoryFile: String]
     @State private var file = MemoryFile.user
@@ -20,32 +22,47 @@ struct BotEditor: View {
 
     private var canSave: Bool { !request.bot.name.trimmingCharacters(in: .whitespaces).isEmpty }
 
+    private var headerTitle: String {
+        if request.isNew { return "New Bot" }
+        let name = request.bot.name.trimmingCharacters(in: .whitespaces)
+        return name.isEmpty ? "Untitled Bot" : name
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 14) {
-                BotAvatar(shape: request.bot.shape, color: request.bot.color, size: 52)
-                Text(request.isNew ? "New Bot" : "Edit Bot")
-                    .font(.system(size: 20, weight: .semibold))
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                BotAvatar(shape: request.bot.shape, color: request.bot.color, size: 46)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(headerTitle)
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                    Text(request.bot.modelChoice.name)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Theme.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
             }
 
-            Picker("", selection: $tab) {
-                ForEach(Tab.allCases, id: \.self) { tab in
-                    let count = tab == .tasks ? request.bot.jobList.filter { !$0.isRoutine }.count
-                        : tab == .routines ? request.bot.jobList.filter(\.isRoutine).count : 0
-                    Text(count > 0 ? "\(tab.rawValue) \(count)" : tab.rawValue).tag(tab)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
+            DotTabBar(selection: $tab)
 
             ScrollView {
                 Group {
                     switch tab {
-                    case .profile: profile
-                    case .proactivity: ProactivityView(bot: $request.bot)
-                    case .tasks: JobsList(bot: $request.bot, routines: false, run: run)
-                    case .routines: JobsList(bot: $request.bot, routines: true, run: run)
-                    case .memory: memoryTab
+                    case .tasks:
+                        JobsList(bot: $request.bot, routines: false, run: run)
+                    case .routines:
+                        JobsList(bot: $request.bot, routines: true, run: run)
+                    case .settings:
+                        VStack(alignment: .leading, spacing: 16) {
+                            SettingsPillBar(selection: $settingsSection)
+                            switch settingsSection {
+                            case .profile: profile
+                            case .proactivity: ProactivityView(bot: $request.bot)
+                            case .memory: memoryTab
+                            }
+                        }
                     }
                 }
                 .padding(.bottom, 4)
@@ -54,7 +71,7 @@ struct BotEditor: View {
             .frame(height: 470)
 
             HStack {
-                if !request.isNew {
+                if !request.isNew && tab == .settings {
                     Button("Delete Bot", role: .destructive) {
                         store.delete(request.bot.id)
                         dismiss()
@@ -71,6 +88,13 @@ struct BotEditor: View {
         .onChange(of: request.bot.modelChoice.provider) {
             request.bot.configureMail(nil)
             request.bot.calendarProgress = nil
+        }
+        .onChange(of: store.bots.first(where: { $0.id == request.bot.id })?.jobList.map(\.id)) {
+            // Capture new arrivals without re-adding items deleted in this editing session.
+            guard let live = store.bots.first(where: { $0.id == request.bot.id }) else { return }
+            for job in live.jobList where request.originalJobs.insert(job.id).inserted {
+                request.bot.jobList.append(job)
+            }
         }
         .padding(24)
         .frame(width: 480)
@@ -109,7 +133,7 @@ struct BotEditor: View {
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .topLeading)
             }
-            .frame(height: 262)
+            .frame(height: 230)
             .whiteField()
             HStack {
                 Text("The folder also holds daily notes in memory/.")
@@ -305,6 +329,70 @@ struct ComputerUsePicker: View {
     }
 }
 
+struct DotTabBar: View {
+    @Binding var selection: BotEditor.Tab
+    @State private var hovered: BotEditor.Tab?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 22) {
+                ForEach(BotEditor.Tab.allCases, id: \.self) { item in
+                    let active = selection == item
+                    Button {
+                        withAnimation(.easeOut(duration: 0.14)) { selection = item }
+                    } label: {
+                        VStack(spacing: 8) {
+                            Text(item.rawValue)
+                                .font(.system(size: 14, weight: active ? .semibold : .medium))
+                                .foregroundStyle(active ? Theme.text : hovered == item ? Theme.text.opacity(0.75) : Theme.secondary)
+                            Capsule()
+                                .fill(active ? Theme.text : .clear)
+                                .frame(height: 2)
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { hovered = $0 ? item : (hovered == item ? nil : hovered) }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 4)
+            Rectangle().fill(Theme.border).frame(height: 1)
+        }
+    }
+}
+
+struct SettingsPillBar: View {
+    @Binding var selection: BotEditor.SettingsSection
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(BotEditor.SettingsSection.allCases, id: \.self) { item in
+                let active = selection == item
+                Button {
+                    withAnimation(.easeOut(duration: 0.14)) { selection = item }
+                } label: {
+                    Text(item.rawValue)
+                        .font(.system(size: 12.5, weight: active ? .semibold : .medium))
+                        .foregroundStyle(active ? Theme.text : Theme.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(active ? Color.white : .clear)
+                                .shadow(color: active ? .black.opacity(0.06) : .clear, radius: 2, y: 1)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(3)
+        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.selected))
+    }
+}
+
 struct FieldLabel: View {
     let text: String
     init(_ text: String) { self.text = text }
@@ -325,6 +413,7 @@ extension View {
 // MARK: - Tasks & routines
 
 struct JobsList: View {
+    @EnvironmentObject private var store: ChatStore
     @Binding var bot: Bot
     let routines: Bool
     let run: (BotJob) -> Void
@@ -332,32 +421,59 @@ struct JobsList: View {
 
     private var jobs: [BotJob] { bot.jobList.filter { $0.isRoutine == routines } }
 
+    private var tasks: [BotJob] {
+        let live = store.bots.first { $0.id == bot.id }?.jobList ?? []
+        return jobs.map { draft in
+            draft.mergingRun(from: live.first { $0.id == draft.id })
+        }.sorted { lhs, rhs in
+            let left = lhs.taskReport?.status == .needsAttention
+            let right = rhs.taskReport?.status == .needsAttention
+            if left != right { return left }
+            return lhs.activityDate > rhs.activityDate
+        }
+    }
+
+    private func completed(_ job: BotJob) -> Bool {
+        job.taskReport?.status == .completed && !store.isQueued(bot: bot.id, job: job.id)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(routines
-                 ? "Routines run while Bot27 is open: once, on a repeating schedule, or every N minutes. Missed runs catch up once; interval routines with a time window only run within that window."
-                 : "Tasks have no time. They're saved jobs you run with ▶ whenever you want; anything with a time is a routine. Each run and its reply appear in this bot's chat.")
-                .font(.system(size: 12))
-                .foregroundStyle(Theme.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            if jobs.isEmpty {
+                Text(routines
+                     ? "Routines run while Bot27 is open: once, on a repeating schedule, or every N minutes. Missed runs catch up once; interval routines with a time window only run within that window."
+                     : bot.preferences.tracksTasks
+                        ? "Tasks from chat and enabled Gmail checks appear here alongside tasks you add. Press ▶ on any task to run or advance it in chat."
+                        : "Save a task here and press ▶ to run it in chat. Its latest result will appear below the title.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 10)
+            }
 
-            if !jobs.isEmpty {
-                VStack(spacing: 0) {
-                    ForEach(Array(jobs.enumerated()), id: \.element.id) { i, job in
-                        if i > 0 { Divider().padding(.leading, 12) }
-                        JobRow(job: job,
-                               toggle: { on in
-                                   update(job.id) {
-                                       $0.enabled = on
-                                       if on { $0.createdAt = Date() }
-                                   }
-                               },
-                               edit: { editing = JobEditRequest(job: job, isNew: false) },
-                               run: { run(job) })
+            if !routines {
+                let items = tasks
+                taskSection("In progress", items.filter { !completed($0) })
+                taskSection("Completed", items.filter(completed))
+            } else if !jobs.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Scheduled")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Theme.secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                    ForEach(jobs) { job in
+                        RoutineRow(job: job,
+                                   toggle: { on in
+                                       update(job.id) {
+                                           $0.enabled = on
+                                           if on { $0.createdAt = Date() }
+                                       }
+                                   },
+                                   edit: { editing = JobEditRequest(job: job, isNew: false) },
+                                   run: { run(job) })
                     }
                 }
-                .background(RoundedRectangle(cornerRadius: 12).fill(.white))
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.border))
             }
 
             Button {
@@ -368,6 +484,8 @@ struct JobsList: View {
             }
             .buttonStyle(.plain)
             .foregroundStyle(Theme.unread)
+            .padding(.horizontal, 10)
+            .padding(.top, 2)
         }
         .sheet(item: $editing) { request in
             JobEditor(request: request) { saved in
@@ -382,13 +500,108 @@ struct JobsList: View {
         }
     }
 
+    @ViewBuilder
+    private func taskSection(_ title: String, _ items: [BotJob]) -> some View {
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Theme.secondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                ForEach(items) { job in
+                    TaskRow(job: job, queued: store.isQueued(bot: bot.id, job: job.id),
+                            edit: { editing = JobEditRequest(job: job, isNew: false) },
+                            run: { run(job) })
+                }
+            }
+        }
+    }
+
     private func update(_ id: UUID, _ change: (inout BotJob) -> Void) {
         guard let i = bot.jobList.firstIndex(where: { $0.id == id }) else { return }
         change(&bot.jobList[i])
     }
 }
 
-struct JobRow: View {
+struct TaskRow: View {
+    let job: BotJob
+    let queued: Bool
+    let edit: () -> Void
+    let run: () -> Void
+    @State private var hover = false
+
+    private var status: TaskReport.Status { queued ? .inProgress : job.taskReport?.status ?? .inProgress }
+    private var detail: String {
+        if let text = job.taskReport?.summary, !text.isEmpty, text != "Running…" { return text }
+        let brief = TaskReport.brief(job.prompt)
+        return brief.isEmpty ? job.title : brief
+    }
+    private var summary: String {
+        if queued { return "Queued · " + detail }
+        if status == .running { return job.taskReport?.summary == "Running…" ? "Running…" : "Running · " + detail }
+        let text = job.taskReport?.summary ?? TaskReport.brief(job.prompt)
+        return status == .needsAttention ? "Needs attention · " + text : text
+    }
+    private var tooltip: String {
+        var lines = [summary]
+        if let tracking = job.tracking { lines.append("Auto · \(tracking.origin.rawValue)") }
+        if let ran = job.lastRun { lines.append("Last run · " + ran.formatted(date: .abbreviated, time: .shortened)) }
+        return lines.joined(separator: "\n")
+    }
+
+    @ViewBuilder private var icon: some View {
+        switch status {
+        case .completed:
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(.white, Color(white: 0.76))
+        case .needsAttention:
+            Image(systemName: "minus.circle.fill").foregroundStyle(.white, Color(red: 1, green: 0.74, blue: 0))
+        case .running:
+            ProgressView().controlSize(.small)
+        case .inProgress:
+            Image(systemName: queued ? "clock" : "circle").foregroundStyle(Color(white: 0.76))
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button(action: edit) {
+                HStack(alignment: .top, spacing: 10) {
+                    icon.font(.system(size: 13)).frame(width: 16, height: 18).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(job.title)
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(Theme.text)
+                        Text(summary)
+                            .font(.system(size: 13, weight: .regular))
+                            .foregroundStyle(Theme.secondary.opacity(0.88))
+                    }
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .contentShape(Rectangle())
+            }
+            .help(tooltip)
+            if !queued && status != .running {
+                Button(action: run) {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(hover ? Theme.text : Theme.secondary.opacity(0.65))
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .help(status == .completed ? "Run again" : status == .needsAttention ? "Continue" : "Run now")
+            }
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .background(hover ? Theme.hover : .clear, in: RoundedRectangle(cornerRadius: 11))
+        .onHover { hover = $0 }
+    }
+}
+
+struct RoutineRow: View {
     let job: BotJob
     let toggle: (Bool) -> Void
     let edit: () -> Void
@@ -406,24 +619,29 @@ struct JobRow: View {
     }
 
     var body: some View {
-        HStack(alignment: .center, spacing: 10) {
-            Image(systemName: job.isRoutine ? "clock.arrow.circlepath" : job.isDone ? "checkmark.circle.fill" : "checklist")
-                .font(.system(size: 14))
-                .foregroundStyle(job.isRoutine && job.enabled && !job.isDone ? Color.green : Theme.secondary)
-                .frame(width: 20)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(job.title.isEmpty ? "Untitled" : job.title)
-                    .font(.system(size: 13, weight: .semibold))
+        HStack(spacing: 8) {
+            Button(action: edit) {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .font(.system(size: 13))
+                        .foregroundStyle(job.enabled && !job.isDone ? Color.green : Color(white: 0.72))
+                        .frame(width: 16, height: 18)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(job.title.isEmpty ? "Untitled" : job.title)
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(Theme.text)
+                        Text(status.isEmpty ? job.scheduleText : "\(job.scheduleText) · \(status)")
+                            .font(.system(size: 13, weight: .regular))
+                            .foregroundStyle(Theme.secondary.opacity(0.88))
+                    }
                     .lineLimit(1)
-                Text(job.scheduleText)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Theme.secondary)
-                if !status.isEmpty {
-                    Text(status).font(.system(size: 11)).foregroundStyle(Theme.secondary.opacity(0.8))
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .contentShape(Rectangle())
             }
-            Spacer(minLength: 6)
-            if job.isRoutine && !job.isDone {
+            .help(status.isEmpty ? job.scheduleText : "\(job.scheduleText)\n\(status)")
+            if !job.isDone {
                 Toggle("", isOn: Binding(get: { job.enabled }, set: toggle))
                     .toggleStyle(.switch)
                     .controlSize(.mini)
@@ -432,21 +650,18 @@ struct JobRow: View {
             }
             Button(action: run) {
                 Image(systemName: "play.fill")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.white)
+                    .font(.system(size: 11))
+                    .foregroundStyle(hover ? Theme.text : Theme.secondary.opacity(0.65))
                     .frame(width: 24, height: 24)
-                    .background(Circle().fill(Theme.userBubble))
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
             .help("Run now")
         }
-        .padding(.horizontal, 12)
+        .buttonStyle(.plain)
+        .padding(.horizontal, 10)
         .padding(.vertical, 9)
-        .background(hover ? Theme.hover : .clear)
-        .contentShape(Rectangle())
-        .onTapGesture(perform: edit)
+        .background(hover ? Theme.hover : .clear, in: RoundedRectangle(cornerRadius: 11))
         .onHover { hover = $0 }
-        .help("Click to edit")
     }
 }
 
@@ -473,9 +688,10 @@ struct JobEditor: View {
 
     private var noun: String { job.isRoutine ? "Routine" : "Task" }
     private var canSave: Bool {
-        !job.title.trimmingCharacters(in: .whitespaces).isEmpty
-            && !job.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && job.isValidSchedule
+        let hasTitle = !job.title.trimmingCharacters(in: .whitespaces).isEmpty
+        let hasPrompt = !job.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasSummary = !(job.taskReport?.summary ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return hasTitle && (job.tracking == nil ? hasPrompt : (hasSummary || hasPrompt)) && job.isValidSchedule
     }
 
     var body: some View {
@@ -489,13 +705,65 @@ struct JobEditor: View {
                     .whiteField()
             }
 
-            VStack(alignment: .leading, spacing: 6) {
-                FieldLabel("What should the bot do?")
-                TextEditor(text: $job.prompt)
-                    .font(.system(size: 13))
-                    .scrollContentBackground(.hidden)
-                    .frame(height: 110)
-                    .whiteField(padding: 6)
+            if let tracking = job.tracking {
+                VStack(alignment: .leading, spacing: 8) {
+                    FieldLabel("Progress")
+                    TextField("Latest update", text: Binding(get: { job.taskReport?.summary ?? "" },
+                        set: {
+                            let text = String($0.prefix(160))
+                            if job.taskReport == nil { job.taskReport = TaskReport(status: .inProgress, summary: text) }
+                            else { job.taskReport?.summary = text }
+                        }), axis: .vertical)
+                        .lineLimit(2...5).textFieldStyle(.plain).whiteField()
+                    Picker("Status", selection: Binding(get: { job.taskReport?.status ?? .inProgress },
+                        set: {
+                            if job.taskReport == nil { job.taskReport = TaskReport(status: $0, summary: "") }
+                            else { job.taskReport?.status = $0 }
+                        })) {
+                        Text("In progress").tag(TaskReport.Status.inProgress)
+                        Text("Needs attention").tag(TaskReport.Status.needsAttention)
+                        Text("Completed").tag(TaskReport.Status.completed)
+                    }
+                    .pickerStyle(.segmented)
+                    Text("Detected in \(tracking.origin.rawValue) · Last update from \(tracking.latest.rawValue) · \(tracking.updatedAt.formatted())")
+                        .font(.system(size: 12)).foregroundStyle(Theme.secondary)
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    FieldLabel("What should the bot do when you press ▶? (optional)")
+                    TextEditor(text: $job.prompt)
+                        .font(.system(size: 13))
+                        .scrollContentBackground(.hidden)
+                        .frame(height: 80)
+                        .whiteField(padding: 6)
+                    Text("Leave blank to let the bot check progress and advance this task automatically.")
+                        .font(.system(size: 12)).foregroundStyle(Theme.secondary)
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    FieldLabel("What should the bot do?")
+                    TextEditor(text: $job.prompt)
+                        .font(.system(size: 13))
+                        .scrollContentBackground(.hidden)
+                        .frame(height: 110)
+                        .whiteField(padding: 6)
+                }
+
+                if !job.isRoutine, !isNew, job.taskReport != nil {
+                    VStack(alignment: .leading, spacing: 8) {
+                        FieldLabel("Progress")
+                        TextField("Latest update", text: Binding(get: { job.taskReport?.summary ?? "" },
+                            set: { job.taskReport?.summary = String($0.prefix(160)) }), axis: .vertical)
+                            .lineLimit(2...4).textFieldStyle(.plain).whiteField()
+                        Picker("Status", selection: Binding(get: { job.taskReport?.status ?? .inProgress },
+                            set: { job.taskReport?.status = $0 })) {
+                            Text("In progress").tag(TaskReport.Status.inProgress)
+                            Text("Needs attention").tag(TaskReport.Status.needsAttention)
+                            Text("Completed").tag(TaskReport.Status.completed)
+                        }
+                        .pickerStyle(.segmented)
+                    }
+                }
             }
 
             if job.isRoutine {
@@ -536,7 +804,7 @@ struct JobEditor: View {
                             .foregroundStyle(Theme.secondary)
                     }
                 }
-            } else {
+            } else if job.tracking == nil {
                 Text("No time: runs when you press ▶. To run it at a time, make it a routine instead.")
                     .font(.system(size: 12))
                     .foregroundStyle(Theme.secondary)
@@ -554,6 +822,14 @@ struct JobEditor: View {
                     .keyboardShortcut(.cancelAction)
                 Button(isNew ? "Add" : "Done") {
                     job.title = job.title.trimmingCharacters(in: .whitespaces)
+                    if job.tracking != nil {
+                        if (job.taskReport?.summary ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            job.taskReport = TaskReport(status: job.taskReport?.status ?? .inProgress,
+                                                        summary: TaskReport.brief(job.prompt))
+                        }
+                        job.tracking?.updatedAt = Date()
+                        job.tracking?.latest = .manual
+                    }
                     // A rescheduled one-off task should run again; an edited routine starts
                     // from now rather than firing for a time that already passed today.
                     if job.kind == .once, job.date > Date() { job.lastRun = nil }

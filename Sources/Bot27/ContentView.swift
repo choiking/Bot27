@@ -165,7 +165,7 @@ struct BotRow: View {
         .onHover { hover = $0 }
         .contextMenu {
             Button(bot.isPinned ? "Unpin" : "Pin to Top") { store.togglePin(bot.id) }
-            Button("Edit Bot…") { store.edit(bot.id) }
+            Button("Edit Bot…") { store.edit(bot.id, tab: .settings) }
             Button("Dream Now") { store.dream(bot.id) }
             Button("Clear Conversation") { store.clear(bot.id) }
             Divider()

@@ -57,6 +57,14 @@ struct ProactivityView: View {
                 .whiteField(padding: 12)
             }
 
+            VStack(alignment: .leading, spacing: 5) {
+                Toggle("Automatically track tasks", isOn: $bot.preferences.tracksTasks)
+                    .toggleStyle(.switch).controlSize(.small)
+                Text("Find to-dos in chat and enabled Gmail checks, update progress and mark resolved items complete. Press ▶ on any task to check or advance it in chat.")
+                    .font(.system(size: 12)).foregroundStyle(Theme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             FrequencyTuner(settings: $bot.preferences,
                            canProbe: sources.allSatisfy { !$0.isGmail || !bot.monitors($0) || !$0.isConnected || $0.canProbeGmail })
         }

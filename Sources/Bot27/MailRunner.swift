@@ -114,13 +114,13 @@ final class MailReceipts {
 
 enum MailRunner {
     static func check(plan: MailPlan, progress: MailProgress, config: AppConfig,
-                      reader: Connector, catalog: [Connector], language: String) async -> (MailProgress, String?)? {
+                      reader: Connector, catalog: [Connector], language: String) async -> MailResult? {
         // Capture the unmodified snapshot. A failed model review must not consume staged IDs.
         let original = progress
-        func failed(_ reason: MailFailure) -> (MailProgress, String?) {
+        func failed(_ reason: MailFailure) -> MailResult {
             var old = original
             old.log(plan.start, count: nil, failure: reason)
-            return (old, nil)
+            return (old, nil, [])
         }
         guard let reader = reader.mailReader, reader.id == plan.settings.connectorID,
               config.provider == reader.provider else { return failed(.gmail) }
@@ -136,9 +136,9 @@ enum MailRunner {
             guard let ids, let (review, staged) = plan.screened(ids, progress: progress) else {
                 // Do not silently switch to costly model polling when direct access fails.
                 progress.retryProbe = plan.start.addingTimeInterval(300)
-                return (progress, nil)
+                return (progress, nil, [])
             }
-            if review.keys.isEmpty { return (staged, nil) }
+            if review.keys.isEmpty { return (staged, nil, []) }
             guard !Task.isCancelled else { return nil }
             plan = review
             progress = staged

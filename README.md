@@ -42,18 +42,24 @@
 
 - **Computer use:** grant Bot27 Accessibility and Screen Recording permissions.
 - **GPT browser use:** install the ChatGPT desktop app and enable Computer Use there.
-- **GPT data sources** — Connect Gmail or Google Calendar in ChatGPT with the same account as `codex login`, then turn it on under **Proactivity → Data sources**.
+- **GPT data sources** — Connect Gmail or Google Calendar in ChatGPT with the same account as `codex login`, then turn it on under **Settings → Proactivity → Data sources**.
 - **Claude browser use:** install [Claude in Chrome](https://code.claude.com/docs/en/chrome#prerequisites) and sign in with your Claude Code account.
+
+## Automatic task tracking
+
+**Settings → Proactivity → Automatically track tasks** is on by default for each bot. Mention “I need to submit my receipts by Friday” in a new chat message and the bot can add a to-do under **Tasks**. Later, “I submitted them” or a matching Gmail confirmation can move it to **Completed**. Partial progress updates the summary. Detection runs within existing replies and Gmail reviews, without extra model requests or a bulk scan of past chats.
+
+Click a task to edit its title, progress, status or optional run instructions, reopen it or delete it. Tracked tasks never run automatically on a timer, and pressing ▶ lets the bot check for updates or advance any task in chat. Scheduled routines keep their existing behavior. Turning tracking off preserves existing items. Mail tracking follows the existing check schedule and requires Gmail enabled in **Data sources** for that bot.
 
 ## Google Calendar
 
-In **Edit Bot → Proactivity → Data sources**, enable **Google Calendar** independently of Gmail and save. Accepting a new calendar connection in chat also enables reminders. Existing chat-only connections stay chat-only until you switch them on here.
+In **Settings → Proactivity → Data sources**, enable **Google Calendar** independently of Gmail and save. Accepting a new calendar connection in chat also enables reminders. Existing chat-only connections stay chat-only until you switch them on here.
 
 While Bot27 is running, it checks your primary calendar between 08:00 and 22:00 local time. **Automatic** checks every 5 minutes. **Low**, **Balanced** and **High** look ahead 10, 30 and 60 minutes respectively, or at least until the next scheduled check. Reminders skip all-day, cancelled and declined events. A changed start time can trigger a fresh reminder. Checks are read-only and use no model turns.
 
 ## Email
 
-Connect Gmail in Claude or ChatGPT. In **Edit Bot → Proactivity → Data sources**, turn on **Gmail** and save. The same connection lets the bot read mail, draft replies on request and flag important updates in the background. It cannot send mail. Accepting a new Gmail connection in chat enables the same features.
+Connect Gmail in Claude or ChatGPT. In **Settings → Proactivity → Data sources**, turn on **Gmail** and save. The same connection lets the bot read mail, draft replies on request and flag important updates in the background. It cannot send mail. Accepting a new Gmail connection in chat enables the same features.
 
 - **Data check frequency** defaults to **Automatic**. With lightweight searches, the bot checks urgent replies every minute, other watched replies every 3 minutes and the inbox every 5 minutes. Pick a fixed interval to use it for both the inbox and replies. Minute options require lightweight search.
 - **Proactivity level** defaults to **Balanced** for important mail and deadlines. **Low** limits inbox alerts to urgent mail. **High** adds useful updates even when no reply is needed. Explicitly watched replies are included at every level.

@@ -4,6 +4,11 @@ import Foundation
 struct ProactivitySettings: Codable, Equatable {
     var level: Level = .balanced
     var frequency: Frequency = .auto
+    var automaticTasks: Bool?
+    var tracksTasks: Bool {
+        get { automaticTasks ?? true }
+        set { automaticTasks = newValue }
+    }
 
     enum Frequency: Int, Codable, CaseIterable {
         case auto = 0, minute = 1, three = 3, five = 5, fifteen = 15, thirty = 30

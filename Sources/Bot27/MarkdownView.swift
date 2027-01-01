@@ -59,6 +59,8 @@ struct MarkdownView: View {
                     Label("Remembering…", systemImage: "brain")
                         .font(.system(size: 12.5))
                         .foregroundStyle(Theme.secondary)
+                case let .code(_, lang) where lang == TaskReport.fence || lang == TaskChange.fence:
+                    EmptyView()
                 case let .code(_, lang) where lang == JobSpec.fence:
                     // Replaced by a card once the reply finishes.
                     Label("Setting up…", systemImage: "clock.arrow.circlepath")
